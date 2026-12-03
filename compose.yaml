@@ -24,8 +24,12 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:?set ADMIN_USERNAME}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET}
+      MOBILE_REGRESSOR: /models/regressor-fast-v2.2.onnx
+      MOBILE_SEGMENTER: /models/segformer-b0-step1-448.onnx
     volumes:
       - ./.private/photos:/private
+      - ./.private/model-fast-v2.2/regressor-fast-v2.2.onnx:/models/regressor-fast-v2.2.onnx:ro
+      - ./.private/model-fast-v2.2/segformer-b0-step1-448.onnx:/models/segformer-b0-step1-448.onnx:ro
     depends_on:
       db:
         condition: service_healthy

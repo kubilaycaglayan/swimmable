@@ -6,13 +6,16 @@ import ipaddress
 import logging
 import os
 import secrets
+import shutil
 import uuid
+import json
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
+from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 from PIL import Image, UnidentifiedImageError
 from pillow_heif import register_heif_opener
@@ -167,12 +170,117 @@ async def login(request: Request, response: Response):
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         db.execute("INSERT INTO sessions(token_hash,csrf_token,expires_at) VALUES (%s,%s,now() + interval '7 days')", (hashlib.sha256(token.encode()).hexdigest(), csrf))
     response.set_cookie("swimmable_session", token, httponly=True, secure=True, samesite="strict", max_age=604800, path="/api/admin")
+    response.set_cookie("swimmable_session", token, httponly=True, secure=True, samesite="strict", max_age=604800, path="/assets")
     return {"csrf": csrf}
 
 
 @app.get("/api/admin/session")
-def check_session(request: Request):
-    return {"csrf": session(request)["csrf_token"]}
+def check_session(request: Request, response: Response):
+    session_row = session(request)
+    token = request.cookies.get("swimmable_session", "")
+    response.set_cookie("swimmable_session", token, httponly=True, secure=True, samesite="strict", max_age=604800, path="/assets")
+    return {"csrf": session_row["csrf_token"]}
+
+
+@app.get("/api/admin/mobile-inference/models/{model_name}")
+def mobile_inference_model(model_name: str, request: Request):
+    session(request)
+    models = {
+        "regressor-fast-v2.2.onnx": ("MOBILE_REGRESSOR", "a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4"),
+        "segformer-b0-step1-448.onnx": ("MOBILE_SEGMENTER", "96410800203e3f19b7dab26980ea6413f6f9369bb868e23bfa7f14eca6681fda"),
+    }
+    if model_name not in models:
+        fail("model_not_found", 404)
+    env_name, expected_hash = models[model_name]
+    path = Path(os.environ.get(env_name, ""))
+    if not path.is_file():
+        fail("model_unavailable", 503)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if not hmac.compare_digest(digest, expected_hash):
+        logger.error("mobile_model_hash_mismatch model=%s", model_name)
+        fail("model_integrity_failed", 503)
+    return FileResponse(path, media_type="application/octet-stream", headers={
+        "Cache-Control": "private, no-store, no-cache, max-age=0",
+        "X-Content-Type-Options": "nosniff",
+        "ETag": f'"{digest}"',
+    })
+
+
+@app.post("/api/admin/mobile-inference/diagnostics", status_code=202)
+async def mobile_inference_diagnostics(request: Request, x_csrf_token: str = Header(default="")):
+    session(request, x_csrf_token)
+    diagnostic_id = uuid.uuid4()
+    diagnostic_dir = None
+    try:
+        form = await request.form(max_files=8, max_fields=4, max_part_size=12 * 1024 * 1024)
+        raw_payload = form.get("payload", "{}")
+        if not isinstance(raw_payload, str) or len(raw_payload) > 256_000:
+            fail("diagnostic_payload_too_large", 413)
+        payload = json.loads(raw_payload)
+        if not isinstance(payload, dict):
+            fail("diagnostic_payload_invalid", 400)
+        diagnostic_id = uuid.UUID(str(payload.get("diagnostic_id", diagnostic_id)))
+        with connection() as db:
+            exists = db.execute("SELECT 1 FROM mobile_inference_diagnostics WHERE id=%s", (diagnostic_id,)).fetchone()
+        if exists:
+            fail("diagnostic_id_conflict", 409)
+        diagnostic_dir = STORE / "mobile-inference-diagnostics" / str(diagnostic_id)
+        if diagnostic_dir.exists():
+            fail("diagnostic_id_conflict", 409)
+        diagnostic_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(diagnostic_dir, 0o700)
+        artifacts = {}
+        total = 0
+        for key, item in form.multi_items():
+            if key == "payload" or not isinstance(item, UploadFile):
+                continue
+            safe_name = {
+                "frame": "frame.jpg", "model_input": "model-input.jpg", "water_mask": "water-mask-448.png",
+                "selector_mask": "selector-mask-224.png", "selected_region": "selected-source-region.jpg",
+            }.get(key)
+            if safe_name is None:
+                continue
+            data = await item.read(12 * 1024 * 1024 + 1)
+            total += len(data)
+            if len(data) > 12 * 1024 * 1024 or total > 24 * 1024 * 1024:
+                fail("diagnostic_artifact_too_large", 413)
+            target = diagnostic_dir / safe_name
+            target.write_bytes(data)
+            os.chmod(target, 0o600)
+            artifacts[key] = {"path": str(target), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        await form.close()
+        user_agent = request.headers.get("user-agent", "")[:512]
+        with connection() as db:
+            db.execute(
+                "INSERT INTO mobile_inference_diagnostics(id,user_agent,payload,artifacts) VALUES (%s,%s,%s,%s)",
+                (diagnostic_id, user_agent, Jsonb(payload), Jsonb(artifacts)),
+            )
+        logger.info("mobile_inference_diagnostic id=%s state=%s stages=%s artifacts=%s", diagnostic_id,
+                    str(payload.get("state", "unknown"))[:64], len(payload.get("events", [])) if isinstance(payload.get("events"), list) else 0,
+                    ",".join(sorted(artifacts)))
+        return JSONResponse({"diagnostic_id": str(diagnostic_id), "stored_artifacts": sorted(artifacts)}, status_code=202,
+                            headers={"Cache-Control": "private, no-store"})
+    except HTTPException:
+        if diagnostic_dir is not None and diagnostic_dir.exists():
+            shutil.rmtree(diagnostic_dir, ignore_errors=True)
+        raise
+    except Exception as error:
+        if diagnostic_dir is not None and diagnostic_dir.exists():
+            shutil.rmtree(diagnostic_dir, ignore_errors=True)
+        logger.exception("mobile_inference_diagnostic_store_failed id=%s error_type=%s", diagnostic_id, type(error).__name__)
+        raise HTTPException(500, detail={"code": "diagnostic_store_failed", "diagnostic_id": str(diagnostic_id)})
+
+
+@app.get("/api/admin/mobile-inference/diagnostics/{diagnostic_id}")
+def get_mobile_inference_diagnostic(diagnostic_id: uuid.UUID, request: Request):
+    session(request)
+    with connection() as db:
+        row = db.execute("SELECT id,created_at,user_agent,payload,artifacts FROM mobile_inference_diagnostics WHERE id=%s", (diagnostic_id,)).fetchone()
+    if not row:
+        fail("diagnostic_not_found", 404)
+    row["id"] = str(row["id"])
+    row["created_at"] = iso(row["created_at"])
+    return JSONResponse(row, headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/admin/logout")
@@ -182,6 +290,8 @@ def logout(request: Request, response: Response, x_csrf_token: str = Header(defa
     with connection() as db:
         db.execute("DELETE FROM sessions WHERE token_hash=%s", (digest,))
     response.delete_cookie("swimmable_session", path="/api/admin")
+    response.delete_cookie("swimmable_session", path="/assets")
+    response.delete_cookie("swimmable_session", path="/")
     return {"status": "ok"}
 
 
