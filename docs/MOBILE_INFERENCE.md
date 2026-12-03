@@ -1,5 +1,12 @@
 # Mobile Inference Reliability and Diagnostics Plan
 
+### Planning proposal
+
+1. **Make failures observable across the whole PWA.** Record app startup, authentication, model loading, inference stages, WebGPU device loss, global JavaScript errors, and page lifecycle events. Persist stage checkpoints locally so the next authenticated launch can report an interrupted run when the PWA stops before uploading its final diagnostics.
+2. **Add resource cleanup and repeated-run benchmarks.** Explicitly dispose of each scan’s ONNX input and output tensors, track session release and camera teardown, and benchmark sequences of 1, 5, and 10 captures, including backgrounding and reopening the PWA.
+3. **Preload models after admin authentication.** Load and verify versioned model bytes by SHA-256, initialize ONNX sessions, and show progress and readiness before capture. Persisting model bytes can avoid repeat downloads; live sessions must be recreated after a PWA restart. Decide whether locally cached model bytes are purged at logout or retained across restarts under an admin-session check.
+4. **Keep the existing server-side workflow unchanged.** Treat mobile inference as an admin-only side path and verify the change with cold and warm starts, repeated captures, app restarts, model-version changes, offline/cache failures, and WebGPU loss.
+
 **Status:** Planning and investigation only. No implementation changes are proposed by this document.
 
 ## Goals and constraints
