@@ -7,7 +7,15 @@
 3. **Preload models after admin authentication.** Load and verify versioned model bytes by SHA-256, initialize ONNX sessions, and show progress and readiness before capture. Persisting model bytes can avoid repeat downloads; live sessions must be recreated after a PWA restart. Decide whether locally cached model bytes are purged at logout or retained across restarts under an admin-session check.
 4. **Keep the existing server-side workflow unchanged.** Treat mobile inference as an admin-only side path and verify the change with cold and warm starts, repeated captures, app restarts, model-version changes, offline/cache failures, and WebGPU loss.
 
-**Status:** Planning and investigation only. No implementation changes are proposed by this document.
+**Status:** Authenticated preload, IndexedDB model caching, and durable preload and capture diagnostics are implemented. The investigation and original baseline below document the behavior before those changes.
+
+### Publishing a mobile checkpoint
+
+The admin-only manifest reports the configured release, each checkpoint, byte size, and SHA-256. To publish a compatible mobile checkpoint, configure `MOBILE_MODEL_VERSION` and the relevant `MOBILE_SEGMENTER_*` or `MOBILE_REGRESSOR_*` settings in Compose (`FILE`, `CHECKPOINT`, and `SHA256`), then recreate the API. The mobile model mounts are separate from the worker model mounts.
+
+The app checks the manifest on admin sign-in, reload, or navigation back to the admin console. It keeps verified model files across logout and recreates live sessions when needed. Changing a label while retaining the same SHA-256 reuses the file. Changing one SHA-256 downloads that model only.
+
+Diagnostic records in `mobile_inference_diagnostics` include `flow`, `state`, and `run_id`. Use the run ID to group checkpoint snapshots and terminal records. A capture artifact record includes its `checkpoint_run_id`. Compare `storage_policy`, `cache_hit` or `cache_miss`, `cache_committed`, and `session_created` events to distinguish disk reuse from session initialization.
 
 ## Goals and constraints
 
@@ -56,7 +64,7 @@ The camera track is stopped in the capture handler’s `finally` path, so a came
 
 ## Model caching and preload behavior
 
-### Current behavior
+### Baseline before preload
 
 After admin authentication, the app loads the inference JavaScript module. It does **not** load the ONNX models or create inference sessions at login. The first capture downloads and hash-verifies each model, then creates its ONNX session. Sessions live in a module-level in-memory cache and are reused by subsequent captures in the same running page. Restarting the PWA loses those sessions.
 
