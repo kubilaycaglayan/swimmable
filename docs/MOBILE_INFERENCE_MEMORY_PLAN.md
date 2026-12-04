@@ -85,6 +85,21 @@ On the iPhone, open **Settings → Privacy & Security → Analytics & Improvemen
 
 For a live memory investigation, enable **Settings → Apps → Safari → Advanced → Web Inspector**, connect and trust a Mac, and select the installed PWA under Safari's **Develop → iPhone** menu. Record a memory timeline during model preparation, repeated captures, and the waiting period after results appear.
 
+### Post-deployment iPhone trial checklist
+
+Use the installed PWA on the same iPhone and network where possible. Record the UTC start time, iOS version, browser/PWA mode, and app build shown by the page diagnostics. After each group, confirm a new `capture` record appears on the server before starting the next group.
+
+1. Sign in as admin, wait for model status **Ready**, and make one capture. Wait 30 seconds after the result appears.
+2. Repeat with five captures in one authenticated page, waiting 30 seconds after the fifth result.
+3. Repeat with ten captures, waiting 30 seconds after the final result. Replace the result with another capture and confirm preview resources return to baseline.
+4. During a separate run, background the PWA for at least one minute after a result, then foreground it and make another capture.
+5. In another run, background during model preparation if practical; record whether initialization resumes or reports a retryable error.
+6. Sign out and sign back in. Confirm the models remain available from the verified local byte cache while live sessions are initialized for the new page.
+
+For each uploaded capture record, group by `checkpoint_run_id` and check session reuse, provider, capture stage timings, `tensor_cleanup.allocated` versus `disposed`, ended camera tracks, and the bounded `memory_samples`. Samples after upload and `result_rendered` are appended to the durable trace; check that the same capture run contains these events. Compare owned resource counts at `before_capture`, `after_cleanup`, and `result_render_ready`; these counts describe app-owned resources, not total RAM or GPU allocation. A missing record means the client did not confirm delivery and should be checked against the next authenticated trace recovery.
+
+If the PWA restarts, note the local time and timezone before reopening it. Export any nearby `JetsamEvent` report and share it with the server diagnostic timestamps. Do not attribute a Jetsam report to the PWA unless its process identity and termination details match.
+
 References for the next agent to verify as needed.
 
 - [Apple report collection instructions](https://developer.apple.com/documentation/xcode/acquiring-crash-reports-and-diagnostic-logs)
