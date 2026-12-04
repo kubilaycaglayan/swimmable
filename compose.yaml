@@ -24,12 +24,17 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:?set ADMIN_USERNAME}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET}
+      MOBILE_MODEL_VERSION: ${MOBILE_MODEL_VERSION:-fast-v2.2}
+      MOBILE_REGRESSOR_CHECKPOINT: ${MOBILE_REGRESSOR_CHECKPOINT:-regressor-fast-v2.2}
+      MOBILE_SEGMENTER_CHECKPOINT: ${MOBILE_SEGMENTER_CHECKPOINT:-segformer-b0-step1-448}
+      MOBILE_REGRESSOR_SHA256: ${MOBILE_REGRESSOR_SHA256:-a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4}
+      MOBILE_SEGMENTER_SHA256: ${MOBILE_SEGMENTER_SHA256:-96410800203e3f19b7dab26980ea6413f6f9369bb868e23bfa7f14eca6681fda}
       MOBILE_REGRESSOR: /models/regressor-fast-v2.2.onnx
       MOBILE_SEGMENTER: /models/segformer-b0-step1-448.onnx
     volumes:
       - ./.private/photos:/private
-      - ./.private/model-fast-v2.2/regressor-fast-v2.2.onnx:/models/regressor-fast-v2.2.onnx:ro
-      - ./.private/model-fast-v2.2/segformer-b0-step1-448.onnx:/models/segformer-b0-step1-448.onnx:ro
+      - ${MOBILE_REGRESSOR_FILE:-./.private/model-fast-v2.2/regressor-fast-v2.2.onnx}:/models/regressor-fast-v2.2.onnx:ro
+      - ${MOBILE_SEGMENTER_FILE:-./.private/model-fast-v2.2/segformer-b0-step1-448.onnx}:/models/segformer-b0-step1-448.onnx:ro
     depends_on:
       db:
         condition: service_healthy
