@@ -182,19 +182,43 @@ def check_session(request: Request, response: Response):
     return {"csrf": session_row["csrf_token"]}
 
 
-@app.get("/api/admin/mobile-inference/models/{model_name}")
-def mobile_inference_model(model_name: str, request: Request):
-    session(request)
-    models = {
-        "regressor-fast-v2.2.onnx": ("MOBILE_REGRESSOR", "a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4"),
-        "segformer-b0-step1-448.onnx": ("MOBILE_SEGMENTER", "96410800203e3f19b7dab26980ea6413f6f9369bb868e23bfa7f14eca6681fda"),
-    }
-    if model_name not in models:
-        fail("model_not_found", 404)
-    env_name, expected_hash = models[model_name]
+MOBILE_MODELS = {
+    "segmenter": ("segformer-b0-step1-448.onnx", "MOBILE_SEGMENTER", "96410800203e3f19b7dab26980ea6413f6f9369bb868e23bfa7f14eca6681fda"),
+    "regressor": ("regressor-fast-v2.2.onnx", "MOBILE_REGRESSOR", "a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4"),
+}
+
+
+def mobile_model_config(env_name: str, default_hash: str):
     path = Path(os.environ.get(env_name, ""))
     if not path.is_file():
         fail("model_unavailable", 503)
+    return path, os.environ.get(f"{env_name}_SHA256", default_hash)
+
+
+@app.get("/api/admin/mobile-inference/manifest")
+def mobile_inference_manifest(request: Request, response: Response):
+    session(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    models = {}
+    for role, (name, env_name, default_hash) in MOBILE_MODELS.items():
+        path, digest = mobile_model_config(env_name, default_hash)
+        models[role] = {
+            "url": f"/api/admin/mobile-inference/models/{name}",
+            "sha256": digest,
+            "bytes": path.stat().st_size,
+            "checkpoint": os.environ.get(f"{env_name}_CHECKPOINT", path.stem),
+        }
+    return {"version": os.environ.get("MOBILE_MODEL_VERSION", "fast-v2.2"), "models": models}
+
+
+@app.get("/api/admin/mobile-inference/models/{model_name}")
+def mobile_inference_model(model_name: str, request: Request):
+    session(request)
+    config = next((entry for entry in MOBILE_MODELS.values() if entry[0] == model_name), None)
+    if config is None:
+        fail("model_not_found", 404)
+    _, env_name, default_hash = config
+    path, expected_hash = mobile_model_config(env_name, default_hash)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     if not hmac.compare_digest(digest, expected_hash):
         logger.error("mobile_model_hash_mismatch model=%s", model_name)
