@@ -1,15 +1,36 @@
+import logging
 import os
+import time
 from pathlib import Path
 from contextlib import contextmanager
 import psycopg
 from psycopg.rows import dict_row
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://swimmable:swimmable@localhost:5432/swimmable")
+logger = logging.getLogger(__name__)
+
 
 @contextmanager
 def connection():
     with psycopg.connect(DATABASE_URL, row_factory=dict_row) as db:
         yield db
+
+
+def wait_for_db(timeout: float = 30.0, interval: float = 1.0):
+    """Wait for Postgres to accept connections during simultaneous container boot."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with connection() as db:
+                db.execute("SELECT 1")
+            return
+        except psycopg.OperationalError as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            delay = min(interval, remaining)
+            logger.warning("Database not ready (%s); retrying in %.1fs", exc, delay)
+            time.sleep(delay)
 
 
 def migrate():

@@ -20,7 +20,7 @@ from starlette.datastructures import UploadFile
 from PIL import Image, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 from psycopg.types.json import Jsonb
-from .db import connection, migrate
+from .db import connection, migrate, wait_for_db
 from .scoring import POLICY, bands, score
 
 register_heif_opener()
@@ -84,6 +84,7 @@ def capture_time(image: Image.Image):
 @app.on_event("startup")
 def startup():
     STORE.joinpath("originals").mkdir(parents=True, exist_ok=True)
+    wait_for_db()
     migrate()
 
 

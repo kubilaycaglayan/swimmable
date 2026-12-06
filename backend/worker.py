@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 from dataclasses import asdict
 from psycopg.types.json import Jsonb
-from .db import connection, migrate
+from .db import connection, migrate, wait_for_db
 from .inference_service import InferenceService
 from .scoring import POLICY, score
 
@@ -160,6 +160,7 @@ def recover_interrupted_jobs():
 
 
 def main():
+    wait_for_db()
     migrate()
     # A session lock keeps inference single-file across replicas. On restart,
     # reclaim jobs interrupted while processing; the previous lock is gone.
