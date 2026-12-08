@@ -1,0 +1,86 @@
+{
+  "baseline": {
+    "warm_rss_mib": 972.5,
+    "peak_rss_mib": 1332.74609375,
+    "final_rss_mib": 1147.44140625,
+    "after_trim_rss_mib": 1141.02734375,
+    "predictions": 30,
+    "scores": [
+      0.5721219778060913
+    ],
+    "median_prediction_ms": 343.03506297874264,
+    "input_jpeg_sha256": "25611a5dee08e47160ab2b109b4660f2f9e5eefc7e3683376413a641846ceef1"
+  },
+  "lean-image": {
+    "warm_rss_mib": 977.40234375,
+    "peak_rss_mib": 1261.796875,
+    "final_rss_mib": 1141.63671875,
+    "after_trim_rss_mib": 1129.26953125,
+    "predictions": 30,
+    "scores": [
+      0.5721219778060913
+    ],
+    "median_prediction_ms": 346.7412159952801,
+    "input_jpeg_sha256": "25611a5dee08e47160ab2b109b4660f2f9e5eefc7e3683376413a641846ceef1"
+  },
+  "no-cpu-arena": {
+    "warm_rss_mib": 976.1484375,
+    "peak_rss_mib": 1341.01953125,
+    "final_rss_mib": 1155.98046875,
+    "after_trim_rss_mib": 1145.3359375,
+    "predictions": 30,
+    "scores": [
+      0.5721219778060913
+    ],
+    "median_prediction_ms": 343.040435021976,
+    "input_jpeg_sha256": "25611a5dee08e47160ab2b109b4660f2f9e5eefc7e3683376413a641846ceef1"
+  },
+  "cuda-heuristic": {
+    "warm_rss_mib": 977.35546875,
+    "peak_rss_mib": 1328.17578125,
+    "final_rss_mib": 1141.8984375,
+    "after_trim_rss_mib": 1140.96875,
+    "predictions": 30,
+    "scores": [
+      0.5721219778060913
+    ],
+    "median_prediction_ms": 336.0066104796715,
+    "input_jpeg_sha256": "25611a5dee08e47160ab2b109b4660f2f9e5eefc7e3683376413a641846ceef1"
+  },
+  "arena2": {
+    "warm_rss_mib": 977.32421875,
+    "peak_rss_mib": 1198.0546875,
+    "final_rss_mib": 1008.0859375,
+    "after_trim_rss_mib": 1005.6875,
+    "predictions": 30,
+    "scores": [
+      0.5721219778060913
+    ],
+    "median_prediction_ms": 346.53502103174105,
+    "input_jpeg_sha256": "25611a5dee08e47160ab2b109b4660f2f9e5eefc7e3683376413a641846ceef1"
+  },
+  "no-diagnostics": {
+    "warm_rss_mib": 977.609375,
+    "peak_rss_mib": 1318.76171875,
+    "final_rss_mib": 1145.015625,
+    "after_trim_rss_mib": 1139.57421875,
+    "predictions": 30,
+    "scores": [
+      0.5721219778060913
+    ],
+    "median_prediction_ms": 299.65765998349525,
+    "input_jpeg_sha256": "25611a5dee08e47160ab2b109b4660f2f9e5eefc7e3683376413a641846ceef1"
+  },
+  "combined": {
+    "warm_rss_mib": 977.3515625,
+    "peak_rss_mib": 1143.6953125,
+    "final_rss_mib": 1020.9765625,
+    "after_trim_rss_mib": 1007.3359375,
+    "predictions": 100,
+    "scores": [
+      0.5721219778060913
+    ],
+    "median_prediction_ms": 335.7476465171203,
+    "input_jpeg_sha256": "25611a5dee08e47160ab2b109b4660f2f9e5eefc7e3683376413a641846ceef1"
+  }
+}

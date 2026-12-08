@@ -1,0 +1,22 @@
+{
+  "photo_sha256": "d54941d7719aad0d175ef8ae96f1ea4324b7045cb713037d86eafb4dbdb40424",
+  "photo_bytes": 665474,
+  "threads": 4,
+  "python": "3.14.10",
+  "worker_image": "sha256:dee5f12d5e539bc7f51029d7caaf7afe595a6a00cc79789a45205b1a58a8986c",
+  "versions": {
+    "onnxruntime-gpu": "1.26.0",
+    "numpy": "2.5.2",
+    "numba": "0.67.0",
+    "pillow-heif": "1.6.0",
+    "opencv-python-headless": "5.0.0.93"
+  },
+  "source_sha256": {
+    "inference_service.py": "844a12d93484a4e4056a4b719fa2aa30087a46fedc202e042d763ffca0cd6372",
+    "crop_selector.py": "b832ae531dd7eb32a0baf3b93cf1a249a39f368d168f679b298d3ad47a93c16e"
+  },
+  "model_sha256": {
+    "segformer-b0-step1-448.onnx": "96410800203e3f19b7dab26980ea6413f6f9369bb868e23bfa7f14eca6681fda",
+    "regressor-fast-v2.2.onnx": "a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4"
+  }
+}
