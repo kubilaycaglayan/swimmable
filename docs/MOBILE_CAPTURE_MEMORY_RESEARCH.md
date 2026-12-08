@@ -39,3 +39,42 @@ Record the actual provider and fail the condition if it falls back or cannot ini
 - [admin.tsx](../frontend/src/routes/admin.tsx) owns camera UI, result rendering, preview URL replacement, and the page-level lifecycle.
 - Cross-check any suspected OS kill against the timestamp, process identity, and termination reason in a corresponding device report. The adjacent Jetsam report has a different wall-clock timestamp after applying its stated UTC offset. Treat it as separate evidence unless the event can be matched.
 - Keep test controls scoped to the authorized admin flow. Preserve normal admin capture, model caching, and server-side inference behavior. If asked to implement a fix, follow the frontend submodule workflow and verify on the affected iPhone. Report peak memory, memory after idle, capture timings, score agreement, and restart behavior for each tested condition. Distinguish a reproduced trigger from a demonstrated fix.
+
+## Deployed isolation controls (memory-isolation-v1)
+
+The authenticated admin capture panel now includes **Memory isolation tests · v1**.
+Changing the condition reloads the page; this prevents the preceding condition's
+live ONNX sessions from contaminating the next baseline. Normal mode preserves
+the regular capture and diagnostic image workflow.
+
+1. Open the installed PWA, sign in as admin, and locate the test panel.
+2. Select **Camera only (no models)**. After reload, open the camera and capture
+   twice. This condition skips model preload and inference. It copies and encodes
+   the frame, releases its canvas, and stops the camera without creating previews.
+3. Select **Saved JPEG · forced WebGPU**. After Ready, choose a beach JPEG from
+   Photos/Files and press **Run saved-frame test** twice. Reuse the same file for
+   every iteration. The camera stays closed. Initialization failure is visible;
+   this condition cannot fall back to WASM.
+4. Select **Saved JPEG · forced WASM** and repeat with the exact same JPEG. The
+   diagnostic trace records the file hash so inputs can be compared.
+5. Wait 30 seconds after the last iteration of each condition. If stable, extend
+   each condition to five and then ten iterations. Record the condition, number
+   of completed iterations, UTC time, score, provider, timings, and any restart.
+   Use Web Inspector or device process tools to measure peak and retained memory;
+   browser-owned counters are not total process/GPU memory measurements.
+6. Select **Normal capture (baseline)** to return to the original workflow.
+
+Isolation conditions disable artifact image uploads and preview object URLs,
+but retain bounded metadata traces with condition, runtime, model hashes, stage
+markers, tensor disposal, camera teardown, memory samples, and pipeline errors.
+Model preload and global error diagnostics remain active where applicable. A
+failed final trace delivery displays a pending-delivery warning and retains its
+record for recovery on the next authenticated reload. Save the displayed run ID
+when reporting an error. Model initialization errors appear above the controls
+with the existing retry button. Selecting the condition again or reloading starts
+a fresh page; repeated Run presses reuse that page's sessions.
+
+Automated checks cover camera-only cleanup and absent image uploads, offline
+trace retention, missing saved input, and forced WebGPU failure without fallback.
+Actual iPhone memory behavior and WebGPU/WASM output agreement still require the
+device trial; deployment of these controls does not establish a memory fix.
