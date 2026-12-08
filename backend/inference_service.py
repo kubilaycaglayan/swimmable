@@ -90,8 +90,11 @@ def predict_photo(original, model_input, diagnostics, regressor, segmenter):
 
     started = time.perf_counter()
     with Image.open(original) as opened:
-        image = ImageOps.exif_transpose(opened).convert("RGB")
-    source = np.asarray(image, dtype=np.uint8)
+        ImageOps.exif_transpose(opened, in_place=True)
+        image = opened.convert("RGB")
+        source = np.asarray(image, dtype=np.uint8)
+        image.close()
+        del image
     resized = cv2.resize(
         source,
         SEGMENTATION_SIZE,
