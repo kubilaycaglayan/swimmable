@@ -8,6 +8,12 @@ template<class T> void save(const std::filesystem::path& path,const std::vector<
     std::ofstream f(path,std::ios::binary);f.write(reinterpret_cast<const char*>(data.data()),data.size()*sizeof(T));
     if(!f) throw std::runtime_error("artifact_write_failed");
 }
+void save(const std::filesystem::path& path,const ncnn::Mat& data) {
+    std::ofstream f(path,std::ios::binary);
+    for(int c=0;c<data.c;++c)
+        f.write(reinterpret_cast<const char*>(data.channel(c).data),size_t(data.w)*data.h*sizeof(float));
+    if(!f) throw std::runtime_error("artifact_write_failed");
+}
 int main(int argc,char** argv) {
     if(argc!=4) return 2;
     try {

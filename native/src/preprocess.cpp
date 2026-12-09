@@ -7,32 +7,29 @@
 #include <stdexcept>
 namespace swimmable {
 namespace {
-const float mean[3]={.485f,.456f,.406f},stddev[3]={.229f,.224f,.225f};
+const float mean[3]={.485f*255.f,.456f*255.f,.406f*255.f};
+const float norm[3]={1.f/(.229f*255.f),1.f/(.224f*255.f),1.f/(.225f*255.f)};
 cv::Mat view(const Image& image) {
     if(image.width<=0 || image.height<=0 || image.pixels.size()!=size_t(image.width)*image.height*3)
         throw std::invalid_argument("invalid RGB image");
     return cv::Mat(image.height,image.width,CV_8UC3,const_cast<uint8_t*>(image.pixels.data()));
 }
-std::vector<float> normalize(const cv::Mat& rgb,bool multiply) {
-    const size_t plane=size_t(rgb.rows)*rgb.cols;
-    std::vector<float> tensor(plane*3);
-    for(int y=0;y<rgb.rows;++y) for(int x=0;x<rgb.cols;++x) for(int c=0;c<3;++c) {
-        float value=rgb.ptr<uint8_t>(y)[x*3+c];
-        value=multiply ? value*(1.f/255.f) : value/255.f;
-        value=(value-mean[c])/stddev[c];
-        tensor[c*plane+size_t(y)*rgb.cols+x]=value;
-    }
+ncnn::Mat normalize(const uint8_t* pixels,int width,int height) {
+    ncnn::Mat tensor=ncnn::Mat::from_pixels(pixels,ncnn::Mat::PIXEL_RGB,width,height);
+    if(tensor.empty()) throw std::bad_alloc();
+    tensor.substract_mean_normalize(mean,norm);
     return tensor;
 }
 }
-std::vector<float> segmentation_tensor(const Image& image) {
+ncnn::Mat segmentation_tensor(const Image& image) {
     cv::Mat resized;
     { SWIM_PROFILE("segmentation_resize"); cv::resize(view(image),resized,{448,448},0,0,std::max(image.width,image.height)>448 ? cv::INTER_AREA:cv::INTER_LINEAR_EXACT); }
-    { SWIM_PROFILE("segmentation_normalize"); return normalize(resized,true); }
+    { SWIM_PROFILE("segmentation_normalize"); return normalize(resized.ptr<uint8_t>(),448,448); }
 }
-std::vector<float> regression_tensor(const Image& image) {
+ncnn::Mat regression_tensor(const Image& image) {
     if(image.width!=224 || image.height!=224) throw std::invalid_argument("expected 224 RGB image");
-    return normalize(view(image),false);
+    view(image);
+    return normalize(image.pixels.data(),224,224);
 }
 std::vector<uint8_t> selector_mask(const uint8_t* mask448) {
     std::vector<uint8_t> result(224*224);

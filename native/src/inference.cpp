@@ -25,7 +25,7 @@ std::optional<Prediction> predict_photo(Models& models,const std::string& origin
     Image source;
     { SWIM_PROFILE("decode_image"); source=decode_image(original); }
     trace_rss("decoded");
-    std::vector<float> segment_input;
+    ncnn::Mat segment_input;
     { SWIM_PROFILE("segmentation_tensor"); segment_input=segmentation_tensor(source); }
     std::vector<uint8_t> full_mask;
     { SWIM_PROFILE("segment_model"); full_mask=models.segment(segment_input); }
@@ -57,7 +57,7 @@ std::optional<Prediction> predict_photo(Models& models,const std::string& origin
     { SWIM_PROFILE("model_input_jpeg_write"); encode_jpeg(crop->canvas,model_input); }
     Image decoded_input;
     { SWIM_PROFILE("model_input_jpeg_read"); decoded_input=decode_jpeg(model_input); }
-    std::vector<float> tensor;
+    ncnn::Mat tensor;
     { SWIM_PROFILE("regression_tensor"); tensor=regression_tensor(decoded_input); }
     if(!diagnostics.empty()) {
         SWIM_PROFILE("final_diagnostic_copy");
