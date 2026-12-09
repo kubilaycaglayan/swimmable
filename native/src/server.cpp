@@ -1,5 +1,6 @@
 #include "inference.h"
 #include "mapped_allocator.h"
+#include "latency_profile.h"
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <opencv2/core.hpp>
@@ -92,6 +93,7 @@ int main(int argc,char** argv) {
             std::string diagnostics;
             if(!request.at("diagnostics").is_null())diagnostics=path_value(request,"diagnostics");
             json response={{"version",1},{"type","response"},{"id",id}};
+            if(std::getenv("SWIMMABLE_PROFILE_LATENCY")) std::fprintf(stderr,"latency request_begin\n");
             try {
                 auto prediction=swimmable::predict_photo(models,original,model_input,diagnostics);
                 if(prediction) {
@@ -102,7 +104,8 @@ int main(int argc,char** argv) {
                 std::cerr<<"prediction failed: "<<error.what()<<'\n';
                 response["state"]="inference_failed";response["result"]=nullptr;
             }
-            malloc_trim(0);
+            { SWIM_PROFILE("server_malloc_trim"); malloc_trim(0); }
+            if(std::getenv("SWIMMABLE_PROFILE_LATENCY")) std::fprintf(stderr,"latency request_end\n");
             std::cout<<response.dump()<<std::endl;
         }
     } catch(const std::exception& error) {

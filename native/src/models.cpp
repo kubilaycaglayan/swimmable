@@ -1,5 +1,6 @@
 #include "models.h"
 #include "mask_layers.h"
+#include "latency_profile.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -25,9 +26,11 @@ Models::Models(const std::string& directory,ncnn::Allocator* allocator) {
 ncnn::Mat Models::run(ncnn::Net& net,const std::vector<float>& values,int size) {
     if(values.size()!=size_t(size)*size*3) throw std::invalid_argument("invalid_tensor_shape");
     ncnn::Mat input(size,size,3);
-    for(int c=0;c<3;++c) std::copy_n(values.data()+size_t(c)*size*size,size_t(size)*size,static_cast<float*>(input.channel(c)));
+    { SWIM_PROFILE(size==448 ? "segment_tensor_copy" : "regress_tensor_copy");
+      for(int c=0;c<3;++c) std::copy_n(values.data()+size_t(c)*size*size,size_t(size)*size,static_cast<float*>(input.channel(c))); }
     auto extractor=net.create_extractor();ncnn::Mat output;
-    if(extractor.input("in0",input) || extractor.extract("out0",output)) throw std::runtime_error("model_execution_failed");
+    { SWIM_PROFILE(size==448 ? "segment_ncnn_extract" : "regress_ncnn_extract");
+      if(extractor.input("in0",input) || extractor.extract("out0",output)) throw std::runtime_error("model_execution_failed"); }
     if(output.elemsize!=4 || output.elempack!=1) throw std::runtime_error("invalid_output_storage");
     return output;
 }

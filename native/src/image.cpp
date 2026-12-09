@@ -1,4 +1,5 @@
 #include "image.h"
+#include "latency_profile.h"
 #include <cstdio>
 #include <jpeglib.h>
 #include <libexif/exif-data.h>
@@ -33,16 +34,18 @@ Image decode_jpeg(const std::string& path) {
         jpeg_destroy_decompress(&decoder);std::fclose(file);
         throw std::runtime_error(error.message);
     }
-    jpeg_create_decompress(&decoder);jpeg_stdio_src(&decoder,file);jpeg_read_header(&decoder,TRUE);
+    { SWIM_PROFILE("jpeg_read_header");
+      jpeg_create_decompress(&decoder);jpeg_stdio_src(&decoder,file);jpeg_read_header(&decoder,TRUE); }
     if(decoder.image_width==0 || decoder.image_height==0 || uint64_t(decoder.image_width)*decoder.image_height>50000000) {
         jpeg_destroy_decompress(&decoder);std::fclose(file);throw std::runtime_error("image_dimensions_invalid");
     }
     const bool cmyk=decoder.jpeg_color_space==JCS_CMYK || decoder.jpeg_color_space==JCS_YCCK;
     decoder.out_color_space=cmyk?JCS_CMYK:JCS_RGB;
-    jpeg_start_decompress(&decoder);
+    { SWIM_PROFILE("jpeg_start_decompress"); jpeg_start_decompress(&decoder); }
     int w=decoder.output_width,h=decoder.output_height;
     result.width=orient>=5?h:w;result.height=orient>=5?w:h;
-    result.pixels.resize(size_t(w)*h*3);row.resize(size_t(w)*decoder.output_components);
+    { SWIM_PROFILE("jpeg_rgb_allocate"); result.pixels.resize(size_t(w)*h*3);row.resize(size_t(w)*decoder.output_components); }
+    { SWIM_PROFILE("jpeg_scanlines_rgb");
     while(decoder.output_scanline<decoder.output_height) {
         int y=decoder.output_scanline;JSAMPROW scan=row.data();jpeg_read_scanlines(&decoder,&scan,1);
         for(int x=0;x<w;++x) {
@@ -64,7 +67,8 @@ Image decode_jpeg(const std::string& path) {
             }
         }
     }
-    jpeg_finish_decompress(&decoder);jpeg_destroy_decompress(&decoder);std::fclose(file);
+    }
+    { SWIM_PROFILE("jpeg_finish_decompress"); jpeg_finish_decompress(&decoder);jpeg_destroy_decompress(&decoder);std::fclose(file); }
     return result;
 }
 void encode_jpeg_region(const Image& image,int x,int y,int width,int height,const std::string& path,bool subsample) {

@@ -1,4 +1,5 @@
 #include "image.h"
+#include "latency_profile.h"
 #include <libheif/heif.h>
 #include <algorithm>
 #include <cstdlib>
@@ -10,11 +11,13 @@
 #include <stdexcept>
 namespace swimmable {
 static Image decode_heif_impl(const std::string& path) {
+    SWIM_PROFILE("heif_decode_total");
     static const bool initialized=[](){auto error=heif_init(nullptr);if(error.code!=heif_error_Ok)throw std::runtime_error("heif_init_failed");return true;}();
     (void)initialized;
     std::unique_ptr<heif_context,decltype(&heif_context_free)> context(heif_context_alloc(),heif_context_free);
     if(!context)throw std::bad_alloc();
-    auto error=heif_context_read_from_file(context.get(),path.c_str(),nullptr);
+    heif_error error;
+    { SWIM_PROFILE("heif_read_container"); error=heif_context_read_from_file(context.get(),path.c_str(),nullptr); }
     if(error.code!=heif_error_Ok)throw std::runtime_error("heif_read_failed");
     heif_image_handle* raw_handle=nullptr;
     error=heif_context_get_primary_image_handle(context.get(),&raw_handle);
@@ -34,7 +37,7 @@ static Image decode_heif_impl(const std::string& path) {
     // Parallelize independent HEIF grid tiles; leave the untested AVIF path unchanged.
     heif_context_set_max_decoding_threads(context.get(),avif ? 0 : 8);
     options->decoder_id=std::getenv("SWIMMABLE_HEIF_DECODER") ? std::getenv("SWIMMABLE_HEIF_DECODER") : selected;
-    error=heif_decode_image(handle.get(),&raw_image,heif_colorspace_RGB,heif_chroma_interleaved_RGB,options.get());
+    { SWIM_PROFILE("heif_decode_pixels"); error=heif_decode_image(handle.get(),&raw_image,heif_colorspace_RGB,heif_chroma_interleaved_RGB,options.get()); }
     if(error.code!=heif_error_Ok)throw std::runtime_error(std::string("heif_decode_failed: ")+error.message);
     std::unique_ptr<heif_image,decltype(&heif_image_release)> image(raw_image,heif_image_release);
     w=heif_image_get_width(image.get(),heif_channel_interleaved);
@@ -43,13 +46,16 @@ static Image decode_heif_impl(const std::string& path) {
     int stride=0;
     const uint8_t* source=heif_image_get_plane_readonly(image.get(),heif_channel_interleaved,&stride);
     if(!source || stride<w*3)throw std::runtime_error("heif_rgb_invalid");
-    Image result{w,h,std::vector<uint8_t>(size_t(w)*h*3)};
-    for(int y=0;y<h;++y)std::copy_n(source+size_t(y)*stride,size_t(w)*3,result.pixels.data()+size_t(y)*w*3);
+    Image result;
+    result.width=w;result.height=h;
+    { SWIM_PROFILE("heif_rgb_allocate"); result.pixels.resize(size_t(w)*h*3); }
+    { SWIM_PROFILE("heif_copy_rgb"); for(int y=0;y<h;++y)std::copy_n(source+size_t(y)*stride,size_t(w)*3,result.pixels.data()+size_t(y)*w*3); }
+    { SWIM_PROFILE("heif_release_decoder"); image.reset();handle.reset();context.reset(); }
     return result;
 }
 Image decode_heif(const std::string& path) {
     Image result=decode_heif_impl(path);
-    malloc_trim(0);
+    { SWIM_PROFILE("heif_malloc_trim"); malloc_trim(0); }
     return result;
 }
 
