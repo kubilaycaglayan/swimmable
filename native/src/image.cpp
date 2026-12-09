@@ -44,9 +44,41 @@ Image decode_jpeg(const std::string& path) {
     { SWIM_PROFILE("jpeg_start_decompress"); jpeg_start_decompress(&decoder); }
     int w=decoder.output_width,h=decoder.output_height;
     result.width=orient>=5?h:w;result.height=orient>=5?w:h;
-    { SWIM_PROFILE("jpeg_rgb_allocate"); result.pixels.resize(size_t(w)*h*3);row.resize(size_t(w)*decoder.output_components); }
+    constexpr int tile_rows=32;
+    std::vector<uint8_t> tile;
+    { SWIM_PROFILE("jpeg_rgb_allocate");
+      result.pixels.resize(size_t(w)*h*3);
+      if(orient>=5) tile.resize(size_t(std::min(h,tile_rows))*w*decoder.output_components);
+      else row.resize(size_t(w)*decoder.output_components); }
     { SWIM_PROFILE("jpeg_scanlines_rgb");
     while(decoder.output_scanline<decoder.output_height) {
+        if(orient>=5) {
+            const int first=decoder.output_scanline;
+            const int count=std::min(tile_rows,h-first);
+            for(int y=0;y<count;++y) {
+                JSAMPROW scan=tile.data()+size_t(y)*w*decoder.output_components;
+                jpeg_read_scanlines(&decoder,&scan,1);
+            }
+            // Transpose a short run of scanlines so writes to each output row
+            // stay adjacent in memory, including for 90-degree rotations.
+            for(int x=0;x<w;++x) {
+                const int oy=orient==5 || orient==6 ? x : w-1-x;
+                const bool reverse=orient==6 || orient==7;
+                for(int index=0;index<count;++index) {
+                    const int local_y=reverse ? count-1-index : index;
+                    const int y=first+local_y;
+                    const int ox=reverse ? h-1-y : y;
+                    const auto* src=tile.data()+(size_t(local_y)*w+x)*decoder.output_components;
+                    auto* dst=result.pixels.data()+(size_t(oy)*h+ox)*3;
+                    if(!cmyk) std::copy_n(src,3,dst);
+                    else for(int c=0;c<3;++c) {
+                        int value=src[c]*src[3]+128;
+                        dst[c]=uint8_t((value+(value>>8))>>8);
+                    }
+                }
+            }
+            continue;
+        }
         int y=decoder.output_scanline;JSAMPROW scan=row.data();jpeg_read_scanlines(&decoder,&scan,1);
         for(int x=0;x<w;++x) {
             int ox=x,oy=y;

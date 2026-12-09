@@ -111,3 +111,35 @@ compared byte-for-byte across paired runs, and all scores matched exactly.
 
 Reports are under `.private/native-latency/overlap-*`. These are host native
 server measurements; packaged worker latency and memory acceptance remain open.
+
+## Tiled JPEG/MPO orientation — 2026-12-09
+
+The JPEG decoder formerly rotated EXIF orientations 5–8 while consuming one
+scanline at a time. For orientation 6, successive pixels landed in distant
+output rows. It now reads up to 32 scanlines and transposes each tile with
+adjacent output writes. The tile uses about 0.37 MiB for a 4032-pixel-wide RGB
+photo. The same RGB and CMYK conversion rules remain in effect.
+
+On one 12 MP orientation-6 JPEG, two 20-request stage profiles measured
+`jpeg_scanlines_rgb` at **91.1 → 83.3 ms** and **92.4 → 84.0 ms** median process
+CPU time. Whole-request wall medians were **412.3 → 393.0 ms** and
+**407.0 → 397.8 ms**. One 12 MP orientation-6 MPO measured scanline CPU
+**91.8 → 84.0 ms** and whole-request wall **399.8 → 393.4 ms**. The request-core
+process CPU medians were 1261.3 → 1236.5 ms and 1252.3 → 1237.0 ms for JPEG,
+and 1230.3 → 1236.4 ms for MPO. Overall process CPU varies with the concurrent
+ncnn and diagnostic work; the scanline CPU reduction is the consistent result.
+
+Two mixed-batch comparisons cycled ten historical JPEG/MPO photos for at least
+20 seconds per build, then reversed build order. They measured **401.8 → 394.4
+ms** and **422.5 → 410.4 ms** median wall time (original → tiled). The runs
+contained 50/51 and 46/49 requests respectively because each stopped after
+the minimum duration. The native process high-water
+RSS was **204.94 → 205.18 MiB** and **204.36 → 204.40 MiB**. A separate repeated
+JPEG run measured **204.68 → 205.18 MiB** peak and **408.5 → 395.4 ms** median.
+
+All scores and 480 compared output files in the two longer mixed batches were
+exact across matched requests. Synthetic RGB JPEGs covered EXIF orientations
+1–8, and synthetic CMYK JPEGs covered orientations 5–8; decoded RGB bytes
+matched the original decoder in every case. Reports are under
+`.private/native-latency/jpeg-tile-*`. These are host native server results,
+not packaged worker acceptance measurements.
