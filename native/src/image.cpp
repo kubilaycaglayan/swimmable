@@ -47,56 +47,90 @@ Image decode_jpeg(const std::string& path) {
     result.width=orient>=5?h:w;result.height=orient>=5?w:h;
     constexpr int tile_rows=32;
     std::vector<uint8_t> tile;
+    const int comps=decoder.output_components;
+    const size_t src_row_bytes=size_t(w)*comps;
+    const size_t dst_row_bytes=size_t(result.width)*3;
     { SWIM_PROFILE("jpeg_rgb_allocate");
       result.pixels.resize(size_t(w)*h*3);
-      if(orient>=5) tile.resize(size_t(std::min(h,tile_rows))*w*decoder.output_components);
-      else row.resize(size_t(w)*decoder.output_components); }
+      if(orient>=5) tile.resize(size_t(std::min(h,tile_rows))*src_row_bytes);
+      else if(cmyk || (orient!=1 && orient!=4)) row.resize(src_row_bytes); }
     { SWIM_PROFILE("jpeg_scanlines_rgb");
-    while(decoder.output_scanline<decoder.output_height) {
-        if(orient>=5) {
+    if(orient>=5) {
+        JSAMPROW ptrs[tile_rows];
+        const bool flip_y=(orient==7 || orient==8);
+        const bool reverse_x=(orient==6 || orient==7);
+        const ptrdiff_t src_step=reverse_x ? -ptrdiff_t(src_row_bytes) : ptrdiff_t(src_row_bytes);
+        while(decoder.output_scanline<decoder.output_height) {
             const int first=decoder.output_scanline;
             const int count=std::min(tile_rows,h-first);
-            for(int y=0;y<count;++y) {
-                JSAMPROW scan=tile.data()+size_t(y)*w*decoder.output_components;
-                jpeg_read_scanlines(&decoder,&scan,1);
-            }
-            // Transpose a short run of scanlines so writes to each output row
-            // stay adjacent in memory, including for 90-degree rotations.
-            for(int x=0;x<w;++x) {
-                const int oy=orient==5 || orient==6 ? x : w-1-x;
-                const bool reverse=orient==6 || orient==7;
-                for(int index=0;index<count;++index) {
-                    const int local_y=reverse ? count-1-index : index;
-                    const int y=first+local_y;
-                    const int ox=reverse ? h-1-y : y;
-                    const auto* src=tile.data()+(size_t(local_y)*w+x)*decoder.output_components;
-                    auto* dst=result.pixels.data()+(size_t(oy)*h+ox)*3;
-                    if(!cmyk) std::copy_n(src,3,dst);
-                    else for(int c=0;c<3;++c) {
-                        int value=src[c]*src[3]+128;
-                        dst[c]=uint8_t((value+(value>>8))>>8);
+            for(int y=0;y<count;++y) ptrs[y]=tile.data()+size_t(y)*src_row_bytes;
+            int read=0;
+            while(read<count) read+=jpeg_read_scanlines(&decoder,ptrs+read,count-read);
+            const int ox_start=reverse_x ? h-first-count : first;
+            const int start_row=reverse_x ? count-1 : 0;
+            if(!cmyk) {
+                for(int x=0;x<w;++x) {
+                    const int oy=flip_y ? w-1-x : x;
+                    const uint8_t* src=tile.data()+size_t(start_row)*src_row_bytes+size_t(x)*3;
+                    uint8_t* dst=result.pixels.data()+size_t(oy)*dst_row_bytes+size_t(ox_start)*3;
+                    for(int i=0;i<count;++i) {
+                        dst[0]=src[0]; dst[1]=src[1]; dst[2]=src[2];
+                        dst+=3; src+=src_step;
+                    }
+                }
+            } else {
+                for(int x=0;x<w;++x) {
+                    const int oy=flip_y ? w-1-x : x;
+                    const uint8_t* src=tile.data()+size_t(start_row)*src_row_bytes+size_t(x)*4;
+                    uint8_t* dst=result.pixels.data()+size_t(oy)*dst_row_bytes+size_t(ox_start)*3;
+                    for(int i=0;i<count;++i) {
+                        for(int c=0;c<3;++c) {
+                            int value=src[c]*src[3]+128;
+                            dst[c]=uint8_t((value+(value>>8))>>8);
+                        }
+                        dst+=3; src+=src_step;
                     }
                 }
             }
-            continue;
         }
-        int y=decoder.output_scanline;JSAMPROW scan=row.data();jpeg_read_scanlines(&decoder,&scan,1);
-        for(int x=0;x<w;++x) {
-            int ox=x,oy=y;
-            switch(orient) {
-                case 2:ox=w-1-x;break;
-                case 3:ox=w-1-x;oy=h-1-y;break;
-                case 4:oy=h-1-y;break;
-                case 5:ox=y;oy=x;break;
-                case 6:ox=h-1-y;oy=x;break;
-                case 7:ox=h-1-y;oy=w-1-x;break;
-                case 8:ox=y;oy=w-1-x;break;
-            }
-            auto* dst=result.pixels.data()+(size_t(oy)*result.width+ox)*3;
-            if(!cmyk) std::copy_n(row.data()+x*3,3,dst);
-            else for(int c=0;c<3;++c) { // Pillow uses inverted JPEG CMYK samples.
-                int value=row[x*4+c]*row[x*4+3]+128;
-                dst[c]=uint8_t((value+(value>>8))>>8);
+    } else if(!cmyk && orient==1) {
+        JSAMPROW ptrs[tile_rows];
+        while(decoder.output_scanline<decoder.output_height) {
+            const int first=decoder.output_scanline;
+            const int count=std::min(tile_rows,h-first);
+            for(int y=0;y<count;++y) ptrs[y]=result.pixels.data()+size_t(first+y)*dst_row_bytes;
+            int read=0;
+            while(read<count) read+=jpeg_read_scanlines(&decoder,ptrs+read,count-read);
+        }
+    } else if(!cmyk && orient==4) {
+        JSAMPROW ptrs[tile_rows];
+        while(decoder.output_scanline<decoder.output_height) {
+            const int first=decoder.output_scanline;
+            const int count=std::min(tile_rows,h-first);
+            for(int y=0;y<count;++y) ptrs[y]=result.pixels.data()+size_t(h-1-(first+y))*dst_row_bytes;
+            int read=0;
+            while(read<count) read+=jpeg_read_scanlines(&decoder,ptrs+read,count-read);
+        }
+    } else {
+        while(decoder.output_scanline<decoder.output_height) {
+            int y=decoder.output_scanline;JSAMPROW scan=row.data();jpeg_read_scanlines(&decoder,&scan,1);
+            const int oy=(orient==3 || orient==4) ? h-1-y : y;
+            const bool flip_x=(orient==2 || orient==3);
+            uint8_t* dst_row=result.pixels.data()+size_t(oy)*dst_row_bytes;
+            if(!cmyk) {
+                for(int x=0;x<w;++x) {
+                    const int ox=flip_x ? w-1-x : x;
+                    std::copy_n(row.data()+size_t(x)*3,3,dst_row+size_t(ox)*3);
+                }
+            } else {
+                for(int x=0;x<w;++x) {
+                    const int ox=flip_x ? w-1-x : x;
+                    uint8_t* dst=dst_row+size_t(ox)*3;
+                    for(int c=0;c<3;++c) { // Pillow uses inverted JPEG CMYK samples.
+                        int value=row[x*4+c]*row[x*4+3]+128;
+                        dst[c]=uint8_t((value+(value>>8))>>8);
+                    }
+                }
             }
         }
     }
