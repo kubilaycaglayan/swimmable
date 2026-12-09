@@ -1,0 +1,13 @@
+{
+  "database": "disposable PostgreSQL 17.6 container",
+  "real_native_job": "passed",
+  "saved_model_input_matches_fresh_cpu_jpeg": true,
+  "diagnostic_filenames": "4/4",
+  "model_version": "fast-v2.2:a1a8f655",
+  "preprocessing_version": "fast-v2.2-coordinate:96410800",
+  "score_revision": 68,
+  "api_job_contract": "passed",
+  "existing_fake_service_job_check": "passed",
+  "existing_interrupted_job_recovery_check": "passed",
+  "worker_image": "host binary and private pinned Python test environment; packaged image pending"
+}

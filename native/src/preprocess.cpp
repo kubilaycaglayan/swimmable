@@ -1,0 +1,65 @@
+#include "preprocess.h"
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+namespace swimmable {
+namespace {
+const float mean[3]={.485f,.456f,.406f},stddev[3]={.229f,.224f,.225f};
+cv::Mat view(const Image& image) {
+    if(image.width<=0 || image.height<=0 || image.pixels.size()!=size_t(image.width)*image.height*3)
+        throw std::invalid_argument("invalid RGB image");
+    return cv::Mat(image.height,image.width,CV_8UC3,const_cast<uint8_t*>(image.pixels.data()));
+}
+std::vector<float> normalize(const cv::Mat& rgb,bool multiply) {
+    const size_t plane=size_t(rgb.rows)*rgb.cols;
+    std::vector<float> tensor(plane*3);
+    for(int y=0;y<rgb.rows;++y) for(int x=0;x<rgb.cols;++x) for(int c=0;c<3;++c) {
+        float value=rgb.ptr<uint8_t>(y)[x*3+c];
+        value=multiply ? value*(1.f/255.f) : value/255.f;
+        value=(value-mean[c])/stddev[c];
+        tensor[c*plane+size_t(y)*rgb.cols+x]=value;
+    }
+    return tensor;
+}
+}
+std::vector<float> segmentation_tensor(const Image& image) {
+    cv::Mat resized;
+    cv::resize(view(image),resized,{448,448},0,0,std::max(image.width,image.height)>448 ? cv::INTER_AREA:cv::INTER_LINEAR_EXACT);
+    return normalize(resized,true);
+}
+std::vector<float> regression_tensor(const Image& image) {
+    if(image.width!=224 || image.height!=224) throw std::invalid_argument("expected 224 RGB image");
+    return normalize(view(image),false);
+}
+std::vector<uint8_t> selector_mask(const uint8_t* mask448) {
+    std::vector<uint8_t> result(224*224);
+    cv::Mat source(448,448,CV_8U,const_cast<uint8_t*>(mask448)),output(224,224,CV_8U,result.data());
+    cv::resize(source,output,{224,224},0,0,cv::INTER_NEAREST_EXACT);
+    for(auto& value:result) value=value!=0;
+    return result;
+}
+std::optional<PreparedCrop> prepare_crop(const Image& image,const uint8_t* mask224) {
+    std::vector<uint8_t> black(224*224,0);
+    auto selected=select_crop(mask224,black.data(),224,224);
+    if(!selected) return {};
+    auto box=selected->box;
+    int x0=std::clamp(int(std::floor(double(box[0])*image.width/224)),0,image.width);
+    int x1=std::max(x0+1,std::min(image.width,int(std::ceil(double(box[2])*image.width/224))));
+    int y0=std::clamp(int(std::floor(double(box[1])*image.height/224)),0,image.height);
+    int y1=std::max(y0+1,std::min(image.height,int(std::ceil(double(box[3])*image.height/224))));
+    double scale=std::min(224.0/(x1-x0),224.0/(y1-y0));
+    int w=std::clamp(int(std::nearbyint((x1-x0)*scale)),1,224);
+    int h=std::clamp(int(std::nearbyint((y1-y0)*scale)),1,224);
+    int ox=(224-w)/2,oy=(224-h)/2;
+    PreparedCrop result{Image{224,224,std::vector<uint8_t>(224*224*3,0)},*selected,{x0,y0,x1,y1},{w,h,ox,oy}};
+    cv::Mat target=view(result.canvas)(cv::Rect(ox,oy,w,h));
+    cv::resize(view(image)(cv::Rect(x0,y0,x1-x0,y1-y0)),target,{w,h},0,0,cv::INTER_LANCZOS4);
+    cv::Mat mask(224,224,CV_8U,const_cast<uint8_t*>(mask224)),resized;
+    cv::resize(mask(cv::Rect(box[0],box[1],box[2]-box[0],box[3]-box[1])),resized,{w,h},0,0,cv::INTER_NEAREST_EXACT);
+    for(int y=0;y<h;++y) for(int x=0;x<w;++x) if(!resized.ptr<uint8_t>(y)[x])
+        std::fill_n(target.ptr<uint8_t>(y)+x*3,3,0);
+    return result;
+}
+}

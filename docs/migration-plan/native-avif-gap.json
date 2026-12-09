@@ -1,0 +1,14 @@
+{
+  "fixture_sha256": "9348d89ae1d7a0c27e1095ef7ecdc372cbea7099bc0420d5ad91bb4d1db28f6d",
+  "dimensions": [
+    128,
+    128
+  ],
+  "reference_decoder": "Pillow 12.3.0 AVIF",
+  "native_decoder": "libheif dav1d",
+  "rgb_channels": 49152,
+  "mismatched_channels": 17520,
+  "maximum_absolute_pixel_error": 1,
+  "exact_parity": false,
+  "status": "open: codec color conversion rounding differs; do not count as supported native parity"
+}

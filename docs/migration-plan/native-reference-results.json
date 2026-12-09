@@ -1,0 +1,41 @@
+{
+  "fixtures": 92,
+  "repeat_artifacts_exact": 92,
+  "states": {
+    "ok": 91,
+    "no_water": 1,
+    "inference_failed": 0
+  },
+  "historical_absolute_error_max": 2.562999725341797e-06,
+  "historical_absolute_error_median": 6.556510925292969e-07,
+  "worker_image": "sha256:dee5f12d5e539bc7f51029d7caaf7afe595a6a00cc79789a45205b1a58a8986c",
+  "packages": {
+    "numpy": "2.5.2",
+    "numba": "0.67.0",
+    "onnxruntime-gpu": "1.26.0",
+    "Pillow": "12.3.0",
+    "pillow-heif": "1.6.0",
+    "opencv-python-headless": "5.0.0.93"
+  },
+  "source_sha256": {
+    "backend/inference_service.py": "63ba754babc012f0d814edfbb9bdcc4d36dae77c0af14f6bd5e90e1ead051a1c",
+    "backend/crop_selector.py": "b832ae531dd7eb32a0baf3b93cf1a249a39f368d168f679b298d3ad47a93c16e"
+  },
+  "coverage_gaps": [
+    "synthetic masks and ties",
+    "AVIF and JPEG2000",
+    "missing files",
+    "unwritable output paths",
+    "near-50-MP images"
+  ],
+  "measurement_note": "Tracing captures golden artifacts; timings are instrumented and unsuitable for performance comparison.",
+  "synthetic": {
+    "fixtures": 26,
+    "repeat_artifacts_exact": 26,
+    "states": {
+      "no_water": 24,
+      "inference_failed": 2
+    },
+    "limitation": "Synthetic patterns exercise decoding and segmentation but produce no water; successful crop/JPEG coverage remains supplied by real photographs."
+  }
+}

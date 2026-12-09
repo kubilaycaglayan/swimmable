@@ -1,0 +1,6 @@
+{
+  "cases": 92,
+  "passed": true,
+  "report_sha256": "59ae301198298349471cda7b7f4c65b46e21ef7a771084d5560855af41f36f74",
+  "scope": "Preprocessing with frozen reference segmentation masks. Exact source pixels, normalization tensors, selector masks, coordinates, fitted dimensions, canvas and JPEG bytes. End-to-end native segmentation/diagnostics not established by this test."
+}

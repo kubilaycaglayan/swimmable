@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "relative_denominator_floor": 1e-08,
+  "float_tensors": {
+    "segmenter-input-pixel_values.npy": {
+      "atol": 0,
+      "rtol": 0
+    },
+    "regressor-input-images.npy": {
+      "atol": 0,
+      "rtol": 0
+    },
+    "regressor-output-scores.npy": {
+      "atol": 1e-05,
+      "rtol": 1e-05
+    }
+  },
+  "historical_score": {
+    "atol": 1e-05,
+    "rtol": 1e-05
+  },
+  "basis": "CPU repeat captures are bit-identical. Inputs and discrete outputs must remain exact. Score tolerance allows bounded FP32 reduction-order differences across runtimes (absolute 1e-5 plus relative 1e-5); it is frozen before any conversion measurement. Historical CPU/CUDA drift is reported separately. No conversion-driven relaxation is permitted."
+}

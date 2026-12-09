@@ -1,0 +1,15 @@
+# Opt-in native worker profile. Keep compose.yaml as the ONNX rollback profile.
+services:
+  worker:
+    image: swimmable-worker-native:fast-v2.2
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.worker-native
+    environment:
+      INFERENCE_RUNTIME: native
+      INFERENCE_DEVICE: cpu
+      NATIVE_INFERENCE_EXECUTABLE: /usr/local/bin/swimmable-server
+      NATIVE_INFERENCE_ARTIFACTS: /native-models
+    devices: !reset []
+    volumes:
+      - ./.private/native-conversion/pinned-001:/native-models:ro

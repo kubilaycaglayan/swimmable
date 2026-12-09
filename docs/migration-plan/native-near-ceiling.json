@@ -1,0 +1,17 @@
+{
+  "fixture_sha256": "61a08c689de12db6537c68dd1628a7fcb2d7846d2c9b987b16b8cdc445c64843",
+  "dimensions": [
+    7000,
+    7000
+  ],
+  "pixels": 49000000,
+  "encoded_bytes": 768006,
+  "format": "JPEG",
+  "cpu_state": "no_water",
+  "native_state": "no_water",
+  "native_peak_rss_mib": 310.8984375,
+  "native_idle_rss_mib": 60.67578125,
+  "sample_count": 196,
+  "maximum_sampling_gap_seconds": 0.006432703055907041,
+  "limitations": "Uniform synthetic near-ceiling image checks decode, segmentation and no_water state; it does not exercise successful crop or JPEG output. One process request during concurrent Docker compilation; duration is not a matched latency benchmark."
+}

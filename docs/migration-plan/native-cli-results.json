@@ -1,0 +1,12 @@
+{
+  "cases": 92,
+  "passed": true,
+  "successes": 91,
+  "no_water": 1,
+  "maximum_reference_score_error": 1.1026859283447266e-06,
+  "maximum_history_score_error": 2.562999725341797e-06,
+  "peak_success_rss_mib": 199.34375,
+  "median_cold_prediction_seconds": 0.386721821,
+  "report_sha256": "ff1279d7faf6823aff956510088ad0e78542d06768392aa091b440797390a0d9",
+  "limits": "One CLI process per photo, with startup and warm-up; latency is not the required reused-session benchmark. Diagnostics disabled. No-water peak RSS not reported by CLI."
+}

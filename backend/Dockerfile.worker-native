@@ -1,0 +1,42 @@
+FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS native-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git pkg-config libjpeg-dev libpng-dev libexif-dev \
+    libssl-dev libheif-dev nlohmann-json3-dev zlib1g-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN git clone https://github.com/Tencent/ncnn.git ncnn && \
+    git -C ncnn checkout --detach 71c7b46a62f3ab6705ac3c8abc2a1aa9030812eb && \
+    cmake -S ncnn -B ncnn-build -DCMAKE_BUILD_TYPE=Release -DNCNN_VULKAN=OFF \
+      -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF \
+      -DNCNN_BUILD_TESTS=OFF && cmake --build ncnn-build -j 4 && \
+    cmake --install ncnn-build --prefix /opt/native
+RUN git clone https://github.com/opencv/opencv.git opencv && \
+    git -C opencv checkout --detach 40738fb16ceddb5fb3fea747585f7ce6abb0605b && \
+    cmake -S opencv -B opencv-build -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_LIST=core,imgproc -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF \
+      -DBUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF -DWITH_PROTOBUF=OFF \
+      -DWITH_IPP=OFF -DWITH_OPENCL=OFF -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF \
+      -DWITH_TIFF=OFF -DBUILD_TIFF=OFF -DWITH_WEBP=OFF -DBUILD_WEBP=OFF \
+      -DWITH_JPEG=OFF -DBUILD_JPEG=OFF -DWITH_PNG=OFF -DBUILD_PNG=OFF \
+      -DWITH_OPENJPEG=OFF -DBUILD_OPENJPEG=OFF -DWITH_OPENEXR=OFF -DBUILD_OPENEXR=OFF \
+      -DWITH_JASPER=OFF -DBUILD_JASPER=OFF \
+      -DWITH_GTK=OFF -DWITH_QT=OFF -DBUILD_opencv_python3=OFF \
+      -DCMAKE_INSTALL_PREFIX=/opt/native && cmake --build opencv-build -j 4 && \
+    cmake --install opencv-build
+COPY native /build/swimmable/native
+RUN cmake -S swimmable/native -B swimmable/build -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH=/opt/native && cmake --build swimmable/build -j 4 && \
+    cmake --install swimmable/build --prefix /opt/native
+
+FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libjpeg-dev libpng-dev libexif-dev libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libheif-plugin-ffmpegdec libssl-dev libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
+COPY backend/requirements-api.txt /tmp/requirements-api.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-api.txt
+COPY backend /app/backend
+COPY --from=native-build /opt/native/bin/swimmable-server /usr/local/bin/swimmable-server
+ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 INFERENCE_RUNTIME=native \
+    INFERENCE_DEVICE=cpu NATIVE_INFERENCE_EXECUTABLE=/usr/local/bin/swimmable-server \
+    NATIVE_INFERENCE_ARTIFACTS=/native-models
+CMD ["python", "-m", "backend.worker"]

@@ -15,6 +15,7 @@ from dataclasses import asdict
 from psycopg.types.json import Jsonb
 from .db import connection, migrate, wait_for_db
 from .inference_service import InferenceService
+from .native_inference_service import NativeInferenceService
 from .scoring import POLICY, score
 
 register_heif_opener()
@@ -170,12 +171,23 @@ def main():
             raise RuntimeError("another worker already holds the inference lock")
         lock_db.commit()
         recover_interrupted_jobs()
-        inference = InferenceService(
-            os.environ.get("MODEL_REGRESSOR", "/models/regressor-fast-v2.2.onnx"),
-            os.environ.get("MODEL_SEGMENTER", "/models/segformer-b0-step1-448.onnx"),
-            threads=int(os.environ.get("INFERENCE_THREADS", "4")),
-            device=os.environ.get("INFERENCE_DEVICE", "auto"),
-        )
+        runtime = os.environ.get("INFERENCE_RUNTIME", "onnx")
+        if runtime == "native":
+            if os.environ.get("INFERENCE_DEVICE", "auto") == "cuda":
+                raise ValueError("native runtime cannot use INFERENCE_DEVICE=cuda")
+            inference = NativeInferenceService(
+                os.environ.get("NATIVE_INFERENCE_EXECUTABLE", "/usr/local/bin/swimmable-server"),
+                os.environ.get("NATIVE_INFERENCE_ARTIFACTS", "/native-models"),
+            )
+        elif runtime == "onnx":
+            inference = InferenceService(
+                os.environ.get("MODEL_REGRESSOR", "/models/regressor-fast-v2.2.onnx"),
+                os.environ.get("MODEL_SEGMENTER", "/models/segformer-b0-step1-448.onnx"),
+                threads=int(os.environ.get("INFERENCE_THREADS", "4")),
+                device=os.environ.get("INFERENCE_DEVICE", "auto"),
+            )
+        else:
+            raise ValueError("INFERENCE_RUNTIME must be onnx or native")
         inference.start()
         last_prune = 0.0
         last_collect = 0.0

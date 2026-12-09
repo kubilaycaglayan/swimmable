@@ -1,0 +1,35 @@
+{
+  "ncnn": {
+    "repository": "https://github.com/Tencent/ncnn.git",
+    "revision": "71c7b46a62f3ab6705ac3c8abc2a1aa9030812eb"
+  },
+  "pnnx": {
+    "package_version": "20261020",
+    "binary_sha256": "4db234cb90a27dc15e04e0d0edf5706c7a488ab8e6235cf8c146c6ec80fd9355",
+    "invoke": "Use the packaged pnnx/pnnx executable directly; the Python entrypoint imports torch unnecessarily for ONNX conversion."
+  },
+  "build_tools": {
+    "cmake": "3.31.6",
+    "ninja": "1.11.1.4",
+    "onnx": "1.19.1"
+  },
+  "precision": {
+    "fp16": false,
+    "bf16": false,
+    "int8": false,
+    "threads": 4,
+    "device": "cpu"
+  },
+  "opencv": {
+    "repository": "https://github.com/opencv/opencv.git",
+    "revision": "40738fb16ceddb5fb3fea747585f7ce6abb0605b",
+    "version": "5.0.0",
+    "modules": [
+      "core",
+      "imgproc",
+      "imgcodecs"
+    ],
+    "ipp": false,
+    "opencl": false
+  }
+}

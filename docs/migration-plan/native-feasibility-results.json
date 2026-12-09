@@ -1,0 +1,37 @@
+{
+  "full-001": {
+    "passed": true,
+    "report_sha256": "eaa143686c30b6e0b2013ab00aae759b2e03b9437219b27e04040d250bb7ab6b",
+    "probe_sha256": "cf81b57e59207b7fb4ea15b73b1da807221ba0c196a3a28abb8178fe5dcb2d81",
+    "models": {
+      "segmenter": {
+        "cases": 92,
+        "max_absolute_error": 0.0,
+        "peak_rss_mib": 246.03125
+      },
+      "regressor": {
+        "cases": 91,
+        "max_absolute_error": 1.1026859283447266e-06,
+        "peak_rss_mib": 47.34765625
+      }
+    }
+  },
+  "synthetic-001": {
+    "passed": true,
+    "report_sha256": "05a78bba8c5592791cbb5fbdc9d16f1a06d7a6e464946e576e652b45f670a29e",
+    "probe_sha256": "cf81b57e59207b7fb4ea15b73b1da807221ba0c196a3a28abb8178fe5dcb2d81",
+    "models": {
+      "segmenter": {
+        "cases": 24,
+        "max_absolute_error": 0.0,
+        "peak_rss_mib": 245.71875
+      }
+    }
+  },
+  "crop": {
+    "historical_exact": 92,
+    "synthetic_exact": 64,
+    "reference_initialization": "load_runtime CPU before crop calls; direct isolated Numba initialization segfaulted in the reference image"
+  },
+  "scope": "Identical-tensor feasibility only. No end-to-end native photo, latency or memory acceptance claim."
+}

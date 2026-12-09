@@ -1,0 +1,13 @@
+{
+  "cases": 10,
+  "all_jpegs_match": true,
+  "diagnostic_pixel_comparisons": "40/40 exact for 10 fixtures, checked with Pillow in pinned worker image",
+  "median_reused_process_duration_ms": 415.57371098315343,
+  "peak_rss_mib": 204.40234375,
+  "sampled_peak_rss_mib": 204.40234375,
+  "ready_rss_mib": 53.4609375,
+  "idle_rss_mib": 54.78125,
+  "sample_count": 864,
+  "report_sha256": "dd51e5328cd6f16162e87c3982823039cd91e88fef5718524398c9d8043112a2",
+  "limits": "Ten different historical photos, not the matched repeated-input CPU/CUDA benchmark. Sampling started before child creation; the OS high-water mark was read from /proc while alive. Worker Python RSS excluded. Other supported formats and near-ceiling inputs pending."
+}

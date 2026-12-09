@@ -1,0 +1,82 @@
+{
+  "fixture_sha256": "d54941d7719aad0d175ef8ae96f1ea4324b7045cb713037d86eafb4dbdb40424",
+  "source_format": "HEIF",
+  "repeated_predictions": 10,
+  "reference_rgb_sha256": "332f3c8683aa7ca03a558b8e1242740c99da364b37c536593e8bee9c5120c2a4",
+  "native_rgb_exact": true,
+  "decoder": "libde265",
+  "decoder_threads": 1,
+  "ready_rss_mib": 55.42578125,
+  "peak_rss_mib": 216.3203125,
+  "idle_rss_mib": 74.0390625,
+  "median_duration_ms": 704.330601496622,
+  "score_min": 0.5721224546432495,
+  "score_max": 0.5721224546432495,
+  "cpu_reference_score": 0.5721226334571838,
+  "cuda_reference_score": 0.572121977,
+  "max_score_abs_error_cpu": 1.7881393432617188e-07,
+  "max_score_abs_error_cuda": 4.776432495079419e-07,
+  "peak_threshold_mib": 195.086,
+  "latency_threshold_ms": 413.556,
+  "peak_target_pass": false,
+  "latency_target_pass": false,
+  "report_sha256": "805765a6cefb78d78feda83a7720a9a02e8e0fdc937cd938e635664b91c8e806",
+  "limitations": "Matched recorded photo and ten repeats, diagnostics enabled. Historical stored score for this photo predates pinned model and is excluded. Packaged image and total worker memory pending.",
+  "model_input_jpeg_exact": true,
+  "diagnostics_match": "4/4 for first repeated case: PNG pixels exact, JPEG bytes exact",
+  "cpu_model_input_sha256": "25611a5dee08e47160ab2b109b4660f2f9e5eefc7e3683376413a641846ceef1",
+  "stage_rss_trace_kib": {
+    "decoded": 102352,
+    "segmented": 108304,
+    "cropped": 110396,
+    "released_source": 75180
+  },
+  "stage_high_water_kib": {
+    "decoded": 173596,
+    "segmented": 219972,
+    "cropped": 219972,
+    "released_source": 219972
+  },
+  "stage_finding": "The 12 MP source occupies 34.88 MiB. Peak occurs during segmentation while source is retained for subsequent crop; HEIF decoder-only high-water is 162.39 MiB. Source release after crop lowers steady RSS to about 73.4 MiB.",
+  "other_decoder_trials": [
+    {
+      "decoder": "ffmpeg",
+      "threads": 0,
+      "peak_rss_mib": 259.14453125,
+      "median_duration_ms": 824.8620595259126,
+      "decision": "rejected: higher RSS and slower"
+    },
+    {
+      "decoder": "libde265",
+      "threads": 4,
+      "peak_rss_mib": 492.59765625,
+      "idle_rss_mib": 350.00390625,
+      "median_duration_ms": 695.0296574796084,
+      "decision": "rejected: substantial retained memory across repeats"
+    },
+    {
+      "decoder": "libde265",
+      "threads": 2,
+      "peak_rss_mib": 302.18359375,
+      "idle_rss_mib": 157.9765625,
+      "median_duration_ms": 728.807584499009,
+      "decision": "rejected: retained memory and no latency benefit"
+    }
+  ],
+  "post_request_trim_trial": {
+    "peak_rss_mib": 215.51953125,
+    "idle_rss_mib": 65.1484375,
+    "prior_idle_rss_mib": 74.0390625,
+    "median_duration_ms": 899.3280265131034,
+    "note": "Concurrent Docker compilation makes latency non-comparable; retained for lower idle RSS. Repeat latency after build."
+  },
+  "other_model_trials": [
+    {
+      "change": "disable ncnn packing layout",
+      "peak_rss_mib": 225.30078125,
+      "idle_rss_mib": 74.84375,
+      "median_duration_ms": 968.0786770186387,
+      "decision": "rejected: higher RSS and slower under concurrent Docker compilation"
+    }
+  ]
+}
