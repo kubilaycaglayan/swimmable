@@ -173,7 +173,7 @@ Image decode_jpeg_memory(const std::vector<uint8_t>& bytes) {
     }
     decoder.out_color_space=JCS_RGB;
     jpeg_start_decompress(&decoder);
-    Image result{int(decoder.output_width),int(decoder.output_height),std::vector<uint8_t>(size_t(decoder.output_width)*decoder.output_height*3)};
+    Image result{int(decoder.output_width),int(decoder.output_height),PixelBuffer(size_t(decoder.output_width)*decoder.output_height*3)};
     while(decoder.output_scanline<decoder.output_height) {
         JSAMPROW row=result.pixels.data()+size_t(decoder.output_scanline)*result.width*3;
         jpeg_read_scanlines(&decoder,&row,1);

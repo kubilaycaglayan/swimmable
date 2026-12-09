@@ -4,7 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <iomanip>
-template<class T> void save(const std::filesystem::path& path,const std::vector<T>& data) {
+template<class T,class Allocator> void save(const std::filesystem::path& path,const std::vector<T,Allocator>& data) {
     std::ofstream f(path,std::ios::binary);f.write(reinterpret_cast<const char*>(data.data()),data.size()*sizeof(T));
     if(!f) throw std::runtime_error("artifact_write_failed");
 }

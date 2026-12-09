@@ -52,7 +52,7 @@ std::optional<PreparedCrop> prepare_crop(const Image& image,const uint8_t* mask2
     int w=std::clamp(int(std::nearbyint((x1-x0)*scale)),1,224);
     int h=std::clamp(int(std::nearbyint((y1-y0)*scale)),1,224);
     int ox=(224-w)/2,oy=(224-h)/2;
-    PreparedCrop result{Image{224,224,std::vector<uint8_t>(224*224*3,0)},*selected,{x0,y0,x1,y1},{w,h,ox,oy}};
+    PreparedCrop result{Image{224,224,PixelBuffer(224*224*3,0)},*selected,{x0,y0,x1,y1},{w,h,ox,oy}};
     cv::Mat target=view(result.canvas)(cv::Rect(ox,oy,w,h));
     { SWIM_PROFILE("crop_lanczos_resize"); cv::resize(view(image)(cv::Rect(x0,y0,x1-x0,y1-y0)),target,{w,h},0,0,cv::INTER_LANCZOS4); }
     cv::Mat mask(224,224,CV_8U,const_cast<uint8_t*>(mask224)),resized;

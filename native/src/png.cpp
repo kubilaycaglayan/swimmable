@@ -26,7 +26,7 @@ Image decode_png(const std::string& path) {
     int passes=png_set_interlace_handling(decoder);
     png_read_update_info(decoder,info);
     if(png_get_rowbytes(decoder,info)!=size_t(w)*3) png_error(decoder,"unexpected RGB stride");
-    result.width=w;result.height=h;result.pixels.resize(size_t(w)*h*3);
+    result.width=w;result.height=h;result.pixels.assign(size_t(w)*h*3,0);
     for(int pass=0;pass<passes;++pass) for(unsigned y=0;y<h;++y)
         png_read_row(decoder,result.pixels.data()+size_t(y)*w*3,nullptr);
     png_read_end(decoder,info);png_destroy_read_struct(&decoder,&info,nullptr);std::fclose(file);

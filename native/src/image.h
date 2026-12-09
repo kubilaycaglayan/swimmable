@@ -1,9 +1,25 @@
 #pragma once
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <string>
+#include <utility>
 #include <vector>
 namespace swimmable {
-struct Image { int width=0,height=0; std::vector<uint8_t> pixels; };
+template<class T> struct UninitializedPixelAllocator : std::allocator<T> {
+    using value_type=T;
+    UninitializedPixelAllocator() noexcept=default;
+    template<class U> UninitializedPixelAllocator(const UninitializedPixelAllocator<U>&) noexcept {}
+    template<class U> struct rebind { using other=UninitializedPixelAllocator<U>; };
+    template<class U> void construct(U* pointer) { ::new (static_cast<void*>(pointer)) U; }
+    template<class U,class... Args> void construct(U* pointer,Args&&... args) {
+        ::new (static_cast<void*>(pointer)) U(std::forward<Args>(args)...);
+    }
+};
+template<class T,class U> bool operator==(const UninitializedPixelAllocator<T>&,const UninitializedPixelAllocator<U>&) { return true; }
+template<class T,class U> bool operator!=(const UninitializedPixelAllocator<T>&,const UninitializedPixelAllocator<U>&) { return false; }
+using PixelBuffer=std::vector<uint8_t,UninitializedPixelAllocator<uint8_t>>;
+struct Image { int width=0,height=0; PixelBuffer pixels; };
 void write_mask_png(const uint8_t* pixels, int size, const std::string& path);
 void encode_jpeg_region(const Image& image, int x, int y, int width, int height, const std::string& path, bool subsample=true);
 void encode_jpeg(const Image& image, const std::string& path, bool subsample=false);
