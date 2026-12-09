@@ -80,3 +80,34 @@ decode further. The previous 704 ms matched HEIF benchmark and the present
 836 ms median differ with HEIF decode variability and run conditions; they
 agree on the dominant stages. Retain the unmodified production benchmark for
 acceptance comparisons.
+
+## Diagnostic JPEG overlap — 2026-12-09
+
+After the parallel HEIC tile change, the source diagnostic JPEG write and
+regression inference are independent once the crop is prepared. The native
+server now starts the diagnostic write asynchronously, runs the model-input
+round trip and regression, then joins the write before responding. The source
+image remains alive until the write completes. With diagnostics disabled, it
+is released immediately after crop preparation as before.
+
+Matched, diagnostics-enabled host runs used `MALLOC_ARENA_MAX=1`, the same pinned
+models and photo inventory, and persistent servers. Each HEIC run repeated the
+same 12 MP photo 20 times. The second pair reversed the build order:
+
+| Run | Serial diagnostic median | Overlapped median | Difference |
+| --- | ---: | ---: | ---: |
+| HEIC pair 1 | 502.5 ms | 485.2 ms | 17.3 ms faster |
+| HEIC pair 2 | 495.5 ms | 487.5 ms | 8.0 ms faster |
+| Ten historical JPEG/MPO photos | 434.0 ms | 401.0 ms | 33.0 ms faster |
+
+An opt-in stage profile of the overlapped HEIC path, after three warm-ups and
+over 20 requests, measured **480.3 ms** median total. The source diagnostic
+JPEG took 27.5 ms and regression took 23.6 ms as concurrent stages; do not add
+these to estimate total wall time. HEIC decode took 185.6 ms and segmentation
+took 232.2 ms. The two HEIC pairs had native process high-water RSS of
+216.8 versus 216.8 MiB and 217.2 versus 216.6 MiB (serial versus overlap).
+The ten-photo run measured 203.5 versus 205.0 MiB. All 250 output files
+compared byte-for-byte across paired runs, and all scores matched exactly.
+
+Reports are under `.private/native-latency/overlap-*`. These are host native
+server measurements; packaged worker latency and memory acceptance remain open.

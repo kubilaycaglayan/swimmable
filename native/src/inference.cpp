@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 namespace swimmable {
 namespace {
@@ -42,13 +43,17 @@ std::optional<Prediction> predict_photo(Models& models,const std::string& origin
     { SWIM_PROFILE("prepare_crop"); crop=prepare_crop(source,mask.data()); }
     trace_rss("cropped");
     if(!crop) return {};
+    std::future<void> source_diagnostic;
     if(!diagnostics.empty()) {
-        SWIM_PROFILE("source_diagnostic_jpeg");
         auto box=crop->source_box;
-        encode_jpeg_region(source,box[0],box[1],box[2]-box[0],box[3]-box[1],diagnostics+"/selected-source-region.jpg");
+        source_diagnostic=std::async(std::launch::async,[&source,&diagnostics,box] {
+            SWIM_PROFILE("source_diagnostic_jpeg");
+            encode_jpeg_region(source,box[0],box[1],box[2]-box[0],box[3]-box[1],diagnostics+"/selected-source-region.jpg");
+        });
+    } else {
+        { SWIM_PROFILE("release_source"); source=Image{}; }
+        trace_rss("released_source");
     }
-    { SWIM_PROFILE("release_source"); source=Image{}; }
-    trace_rss("released_source");
     { SWIM_PROFILE("model_input_jpeg_write"); encode_jpeg(crop->canvas,model_input); }
     Image decoded_input;
     { SWIM_PROFILE("model_input_jpeg_read"); decoded_input=decode_jpeg(model_input); }
@@ -62,6 +67,11 @@ std::optional<Prediction> predict_photo(Models& models,const std::string& origin
     float score;
     { SWIM_PROFILE("regress_model"); score=models.regress(tensor); }
     auto after=Clock::now();
+    if(source_diagnostic.valid()) {
+        source_diagnostic.get();
+        { SWIM_PROFILE("release_source"); source=Image{}; }
+        trace_rss("released_source");
+    }
     return Prediction{score,std::chrono::duration<double>(before-start).count(),std::chrono::duration<double>(after-before).count()};
 }
 }
