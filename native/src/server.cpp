@@ -104,7 +104,7 @@ int main(int argc,char** argv) {
                 std::cerr<<"prediction failed: "<<error.what()<<'\n';
                 response["state"]="inference_failed";response["result"]=nullptr;
             }
-            { SWIM_PROFILE("server_malloc_trim"); malloc_trim(0); }
+            { SWIM_PROFILE("server_malloc_trim"); allocator.clear(); malloc_trim(0); }
             if(std::getenv("SWIMMABLE_PROFILE_LATENCY")) std::fprintf(stderr,"latency request_end\n");
             std::cout<<response.dump()<<std::endl;
         }
