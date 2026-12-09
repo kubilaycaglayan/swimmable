@@ -36,7 +36,8 @@ COPY backend/requirements-api.txt /tmp/requirements-api.txt
 RUN pip install --no-cache-dir -r /tmp/requirements-api.txt
 COPY backend /app/backend
 COPY --from=native-build /opt/native/bin/swimmable-server /usr/local/bin/swimmable-server
+# Keep libheif tile worker allocations from accumulating in separate glibc arenas.
 ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 INFERENCE_RUNTIME=native \
     INFERENCE_DEVICE=cpu NATIVE_INFERENCE_EXECUTABLE=/usr/local/bin/swimmable-server \
-    NATIVE_INFERENCE_ARTIFACTS=/native-models
+    NATIVE_INFERENCE_ARTIFACTS=/native-models MALLOC_ARENA_MAX=1
 CMD ["python", "-m", "backend.worker"]

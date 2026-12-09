@@ -14,7 +14,6 @@ static Image decode_heif_impl(const std::string& path) {
     (void)initialized;
     std::unique_ptr<heif_context,decltype(&heif_context_free)> context(heif_context_alloc(),heif_context_free);
     if(!context)throw std::bad_alloc();
-    heif_context_set_max_decoding_threads(context.get(),0);
     auto error=heif_context_read_from_file(context.get(),path.c_str(),nullptr);
     if(error.code!=heif_error_Ok)throw std::runtime_error("heif_read_failed");
     heif_image_handle* raw_handle=nullptr;
@@ -30,7 +29,10 @@ static Image decode_heif_impl(const std::string& path) {
     std::ifstream header_file(path,std::ios::binary);
     header_file.read(reinterpret_cast<char*>(header.data()),header.size());
     const std::string mime=heif_get_file_mime_type(header.data(),int(header_file.gcount()));
-    const char* selected=mime=="image/avif" || mime=="image/avif-sequence" ? "dav1d" : "libde265";
+    const bool avif=mime=="image/avif" || mime=="image/avif-sequence";
+    const char* selected=avif ? "dav1d" : "libde265";
+    // Parallelize independent HEIF grid tiles; leave the untested AVIF path unchanged.
+    heif_context_set_max_decoding_threads(context.get(),avif ? 0 : 8);
     options->decoder_id=std::getenv("SWIMMABLE_HEIF_DECODER") ? std::getenv("SWIMMABLE_HEIF_DECODER") : selected;
     error=heif_decode_image(handle.get(),&raw_image,heif_colorspace_RGB,heif_chroma_interleaved_RGB,options.get());
     if(error.code!=heif_error_Ok)throw std::runtime_error(std::string("heif_decode_failed: ")+error.message);
