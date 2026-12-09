@@ -10,9 +10,9 @@ Models::Models(const std::string& directory,ncnn::Allocator* allocator) {
         net.opt.num_threads=4;
         net.opt.blob_allocator=allocator;net.opt.workspace_allocator=allocator;
         net.opt.use_vulkan_compute=false;
-        net.opt.use_fp16_packed=false;
-        net.opt.use_fp16_storage=false;
-        net.opt.use_fp16_arithmetic=false;
+        net.opt.use_fp16_packed=true;
+        net.opt.use_fp16_storage=true;
+        net.opt.use_fp16_arithmetic=true;
         net.opt.use_bf16_storage=false;
         net.opt.use_int8_inference=false;
         net.register_custom_layer("ArgMax",ClassArgMax_layer_creator);
