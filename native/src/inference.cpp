@@ -54,19 +54,24 @@ std::optional<Prediction> predict_photo(Models& models,const std::string& origin
         { SWIM_PROFILE("release_source"); source=Image{}; }
         trace_rss("released_source");
     }
-    { SWIM_PROFILE("model_input_jpeg_write"); encode_jpeg(crop->canvas,model_input); }
+    std::vector<uint8_t> jpeg;
+    { SWIM_PROFILE("model_input_jpeg_encode"); jpeg=encode_jpeg_memory(crop->canvas); }
     Image decoded_input;
-    { SWIM_PROFILE("model_input_jpeg_read"); decoded_input=decode_jpeg(model_input); }
+    { SWIM_PROFILE("model_input_jpeg_decode"); decoded_input=decode_jpeg_memory(jpeg); }
     ncnn::Mat tensor;
     { SWIM_PROFILE("regression_tensor"); tensor=regression_tensor(decoded_input); }
-    if(!diagnostics.empty()) {
-        SWIM_PROFILE("final_diagnostic_copy");
-        std::filesystem::copy_file(model_input,diagnostics+"/final-model-input.jpg",std::filesystem::copy_options::overwrite_existing);
-    }
     auto before=Clock::now();
     float score;
     { SWIM_PROFILE("regress_model"); score=models.regress(tensor); }
     auto after=Clock::now();
+    { SWIM_PROFILE("model_input_jpeg_write");
+      std::ofstream file(model_input,std::ios::binary);
+      file.write(reinterpret_cast<const char*>(jpeg.data()),jpeg.size());file.close();
+      if(!file) throw std::runtime_error("output_write_failed"); }
+    if(!diagnostics.empty()) {
+        SWIM_PROFILE("final_diagnostic_copy");
+        std::filesystem::copy_file(model_input,diagnostics+"/final-model-input.jpg",std::filesystem::copy_options::overwrite_existing);
+    }
     if(source_diagnostic.valid()) {
         source_diagnostic.get();
         { SWIM_PROFILE("release_source"); source=Image{}; }

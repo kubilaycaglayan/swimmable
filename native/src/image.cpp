@@ -1,6 +1,7 @@
 #include "image.h"
 #include "latency_profile.h"
 #include <cstdio>
+#include <cstdlib>
 #include <jpeglib.h>
 #include <libexif/exif-data.h>
 #include <csetjmp>
@@ -128,6 +129,57 @@ void encode_jpeg_region(const Image& image,int x,int y,int width,int height,cons
 
 void encode_jpeg(const Image& image,const std::string& path,bool subsample) {
     encode_jpeg_region(image,0,0,image.width,image.height,path,subsample);
+}
+
+std::vector<uint8_t> encode_jpeg_memory(const Image& image) {
+    if(image.width<=0 || image.height<=0 || image.pixels.size()!=size_t(image.width)*image.height*3)
+        throw std::invalid_argument("invalid RGB image");
+    jpeg_compress_struct encoder{};Error error{};
+    unsigned char* data=nullptr;unsigned long size=0;
+    encoder.err=jpeg_std_error(&error.base);error.base.error_exit=fail;
+    if(setjmp(error.jump)) {
+        jpeg_destroy_compress(&encoder);std::free(data);
+        throw std::runtime_error(error.message);
+    }
+    jpeg_create_compress(&encoder);jpeg_mem_dest(&encoder,&data,&size);
+    encoder.image_width=image.width;encoder.image_height=image.height;
+    encoder.input_components=3;encoder.in_color_space=JCS_RGB;
+    jpeg_set_defaults(&encoder);jpeg_set_quality(&encoder,95,TRUE);
+    for(int c=0;c<3;++c) {encoder.comp_info[c].h_samp_factor=1;encoder.comp_info[c].v_samp_factor=1;}
+    jpeg_start_compress(&encoder,TRUE);
+    while(encoder.next_scanline<encoder.image_height) {
+        JSAMPROW row=const_cast<uint8_t*>(image.pixels.data()+size_t(encoder.next_scanline)*image.width*3);
+        jpeg_write_scanlines(&encoder,&row,1);
+    }
+    jpeg_finish_compress(&encoder);jpeg_destroy_compress(&encoder);
+    std::vector<uint8_t> result(data,data+size);
+    std::free(data);
+    return result;
+}
+
+Image decode_jpeg_memory(const std::vector<uint8_t>& bytes) {
+    if(bytes.empty()) throw std::invalid_argument("empty JPEG");
+    jpeg_decompress_struct decoder{};Error error{};
+    decoder.err=jpeg_std_error(&error.base);error.base.error_exit=fail;
+    if(setjmp(error.jump)) {
+        jpeg_destroy_decompress(&decoder);
+        throw std::runtime_error(error.message);
+    }
+    jpeg_create_decompress(&decoder);
+    jpeg_mem_src(&decoder,bytes.data(),bytes.size());
+    jpeg_read_header(&decoder,TRUE);
+    if(decoder.image_width==0 || decoder.image_height==0 || uint64_t(decoder.image_width)*decoder.image_height>50000000) {
+        jpeg_destroy_decompress(&decoder);throw std::runtime_error("image_dimensions_invalid");
+    }
+    decoder.out_color_space=JCS_RGB;
+    jpeg_start_decompress(&decoder);
+    Image result{int(decoder.output_width),int(decoder.output_height),std::vector<uint8_t>(size_t(decoder.output_width)*decoder.output_height*3)};
+    while(decoder.output_scanline<decoder.output_height) {
+        JSAMPROW row=result.pixels.data()+size_t(decoder.output_scanline)*result.width*3;
+        jpeg_read_scanlines(&decoder,&row,1);
+    }
+    jpeg_finish_decompress(&decoder);jpeg_destroy_decompress(&decoder);
+    return result;
 }
 
 }
