@@ -36,7 +36,7 @@ Baseline from iPhone 13 Pro PWA trial ([pwa-ncnn-test-results.md](../migration-p
 ### Phase 1 — Decisions & Target Budgets
 Lock the agenda items in Section 4 (target RAM/FPS budgets, COOP/COEP strategy, model precision/parity tolerance, JIT UX).
 
-### Phase 2 — Cleanup & Archival
+### Phase 2 — Cleanup & Archival ([phase-2-cleanup-plan.md](phase-2-cleanup-plan.md))
 1. Tag/archive the ORT WebGPU/WASM & v1 isolation test code and document how to restore it if ever needed.
 2. Remove `onnxruntime-web` dependency (~28 MB `.wasm` + 135 KB JS chunk) and legacy `memoryTest` UI controls from the active frontend bundle.
 3. Keep `/admin` clean with only the active `ncnn` pipeline and lightweight telemetry.
