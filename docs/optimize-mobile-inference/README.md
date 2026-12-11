@@ -77,3 +77,11 @@ Target: **≤ 150–250 ms/frame (4–7 FPS) on current models**, pushing toward
 | **3** | **Parity vs Speed/RAM** | **Pragmatic parity** — allow ≤ `0.01` score drift for FP16 weights and skipping the 224×224 Q95 JPEG round-trip in live JIT mode. |
 | **4** | **Target Device Floor** | **3 GB older phones** — strict ceiling of **≤ 180 MiB total WebContent RAM** (Wasm heap ≤ 110–130 MiB). |
 | **5** | **JIT Live-Camera UX** | Adaptive background loop (1 frame in-flight, ≤ 10 FPS cap, auto-pause on tab hidden/throttling); finalize Start/Stop vs auto-run UX in Phase 4. |
+
+---
+
+## 5. Parity & Evaluation Dataset (13 Fixtures)
+
+Stored locally in `.private/` (git-ignored) and verified by `scripts/test-wasm-ncnn-parity.mjs`:
+- **7 local baseline fixtures:** `sample-converted.jpg`, 5 production originals (`0.078`–`0.948`), and 1 `no-water` negative.
+- **6 recent Hugging Face fixtures (`kubilaycaglayan/sea-wave-photos`, `.private/hf-sea-wave-photos/`):** `IMG_8033` (label `0.20`, ref `0.3315`), `IMG_8044` (label `0.30`, ref `0.2975`), `IMG_8068` (label `0.40`, ref `0.3482`), `IMG_8069` (label `0.50`, ref `0.4727`), `IMG_8067` (label `0.70`, ref `0.6909`), `IMG_8048` (label `0.90`, ref `0.7911`).
