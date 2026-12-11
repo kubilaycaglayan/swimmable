@@ -11,6 +11,8 @@ struct ModelOptions {
     bool use_fp16_packed = true;
     bool use_fp16_storage = true;
     bool use_fp16_arithmetic = true;
+    bool use_bf16_storage = false;
+    bool use_bf16_packed = false;
 };
 class Models {
 public:

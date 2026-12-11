@@ -1,0 +1,17 @@
+# Fox Experiment Log — Further Wasm RAM Reduction
+
+**Goal:** Test 5 post-Phase 3 RAM reduction tracks one by one in isolation on top of the Phase 3 baseline (`MT 4T`: `116.7 MiB` live, `104.4 MiB` HEIC 640, `163.2 MiB` HEIC full, `151.6 MiB` JPEG; `ST 1T`: `123.4 / 111.2 / 141.2 / 129.6 MiB`).
+**Guardrail:** Adopt only tracks that improve RAM with **`|Δscore| ≤ 0.01`**, **100% `no_water` agreement**, **0 B heap growth**, and **no latency regression**; record all rejected tracks and their latency/parity hits.
+
+---
+
+## Tracks & Results Ledger
+
+| Track | Hypothesis / Change | Tried? | Before → After (MT 4T Live / HEIC-Full / HEIC-640 / JPEG Heap & Latency / ΔScore) | Decision |
+| --- | --- | --- | --- | --- |
+| **Fox 1** | Fuse all 4 `Gemm + Conv1x1` decode projections into 4 direct `1×1` Convs (`230/189/126/63`), folding all biases into Branch 0 (`−514 KB`, `235 → 215` layers) and running Branch 3 (`63`) last | **Yes** | MT 4T: live `116.7→102.9` MiB (`371→344 ms`), HEIC-full `163.2→140.4` MiB (`503→456 ms`), HEIC-640 `104.4→102.9` MiB (`444→393 ms`), JPEG `151.6→137.8` MiB (`602→564 ms`); ST: live `123.4→97.4` MiB (`579→480 ms`); `max ΔScore=0.002622` across all 13 JPEGs + HEIC (`0.000875`), `100% no_water` | **Adopted** (massive RAM + speed win, −514 KB model, exact parity) |
+| **Fox 2** | Selective mixed-precision INT8 Regressor (`2A`: `conv_92..113`; `2B`: `conv_102..113`, keeping early/DW/SE/head FP32) | **Yes** | `2A`: MT live `102.9→92.0` MiB (`320 ms`), JPEG `137.8→126.9` MiB (`569 ms`), `max Δ=0.1634`; `2B`: MT live `102.9→93.3` MiB (`319 ms`), HEIC-full `140.4→139.9` MiB (`450 ms`), `max Δ=0.1336` (`heicFullDiff=0.0280`) | **Rejected** (failed `≤ 0.01` parity gate; continuous regression needs QAT) |
+| **Fox 3 (A/B/C)** | Native ncnn `x86` SSE-emulated 16-bit `BF16` storage (`use_bf16_storage=true, use_bf16_packed=true`) on: `3B` both models; `3C` SegFormer only; `3D/3E/3F` all/stem-head/conv-only Regressor | **Yes** | `3B` (both): MT live `102.9→64.0` MiB (`328 ms`), `max Δ=0.0503` (fail); `3C` (Seg only): ST live `56.0` MiB, `max Δ=0.0467` (fail); `3D` (Reg all): MT live `91.5` MiB (`330 ms`), `max Δ=0.01012` (barely over `0.01`); `3E/3F`: `max Δ=0.0109 / 0.0119` (fail) | **Rejected** (failed strict `≤ 0.01` gate) |
+| **Fox 3G** | **Selective `BF16` on Regressor's 14 deep convolutions (`conv_102..115`) only** via ncnn `31=4` featmask (all SegFormer + early/DW/SE Regressor layers kept in FP32; zero ncnn patch needed) | **Yes** | MT 4T: ready `56→48` MiB (`malloc 34.6→29.3`), live `102.9→93.7` MiB (`344→316 ms`), HEIC-640 `102.9→93.7` MiB (`396 ms`), HEIC-full `140.4→140.2` MiB (`476 ms`), JPEG `137.8→128.6` MiB (`565 ms`); ST: live `97.4→88.2` MiB (`477 ms`), JPEG `132.3→123.1` MiB (`767 ms`); **`max ΔScore=0.003513`** across all 13 JPEGs + HEIC (`0.001422`), `100% no_water` | **Adopted** (−9.2 MiB MT & ST, under 100 MiB, faster, strict parity pass) |
+| **Fox 4** | Retrain SegFormer at `384`/`320` or 128-ch decode head (or QAT) | **Blocked** | No SegFormer water-mask training dataset or training script exists in repo (`prediction-model/` contains inference code only) | **Blocked** (needs training data & pipeline) |
+| **Fox 5** | Benchmark `2T` vs `4T` MT thread pool (`-sPTHREAD_POOL_SIZE=2`, `num_threads=2`) on top of Fox 1 | **Yes** | `0.0 MiB` RAM saved (`102.9` live, `140.4` HEIC-full, `102.9` HEIC-640, `137.8` JPEG); **+9% to +17% slower** (`344→376 ms` live, `456→498 ms` HEIC-full, `393→461 ms` HEIC-640, `564→638 ms` JPEG) | **Rejected** (0 MiB saved, +9–17% latency hit) |

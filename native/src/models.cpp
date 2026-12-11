@@ -34,7 +34,8 @@ void Models::configure(ncnn::Net& net, const ModelOptions& options) {
     net.opt.use_fp16_packed = options.use_fp16_packed;
     net.opt.use_fp16_storage = options.use_fp16_storage;
     net.opt.use_fp16_arithmetic = options.use_fp16_arithmetic;
-    net.opt.use_bf16_storage = false;
+    net.opt.use_bf16_storage = options.use_bf16_storage;
+    net.opt.use_bf16_packed = options.use_bf16_packed;
     net.opt.use_int8_inference = false;
     net.register_custom_layer("ArgMax", ClassArgMax_layer_creator);
     net.register_custom_layer("Tensor.to", MaskCast_layer_creator);
@@ -79,8 +80,8 @@ Models::Models(const char* seg_param, size_t seg_param_len,
         !reg_param || reg_param_len == 0 || !reg_bin || reg_bin_len == 0)
         throw std::invalid_argument("empty_model_buffer");
     auto load_stream = [&](ncnn::Net& net, const char* param, size_t param_len,
-                           const uint8_t* bin, size_t bin_len) {
-        configure(net, options);
+                           const uint8_t* bin, size_t bin_len, const ModelOptions& net_opts) {
+        configure(net, net_opts);
         std::string param_str(param, param_len);
         if (net.load_param_mem(param_str.c_str()) != 0)
             throw std::runtime_error("model_param_load_failed");
@@ -88,8 +89,14 @@ Models::Models(const char* seg_param, size_t seg_param_len,
         if (net.load_model(dr) != 0)
             throw std::runtime_error("model_weights_load_failed");
     };
-    load_stream(segmenter_, seg_param, seg_param_len, seg_bin, seg_bin_len);
-    load_stream(regressor_, reg_param, reg_param_len, reg_bin, reg_bin_len);
+    ModelOptions seg_opts = options;
+    seg_opts.use_bf16_storage = false;
+    seg_opts.use_bf16_packed = false;
+    ModelOptions reg_opts = options;
+    reg_opts.use_bf16_storage = true;
+    reg_opts.use_bf16_packed = true;
+    load_stream(segmenter_, seg_param, seg_param_len, seg_bin, seg_bin_len, seg_opts);
+    load_stream(regressor_, reg_param, reg_param_len, reg_bin, reg_bin_len, reg_opts);
 }
  ncnn::Mat Models::run(ncnn::Net& net,const ncnn::Mat& input,int size) {
     if(input.w!=size || input.h!=size || input.c!=3 || input.elemsize!=4 || input.elempack!=1)
