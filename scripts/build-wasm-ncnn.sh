@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+EMSDK_IMAGE="${EMSDK_IMAGE:-emscripten/emsdk:4.0.6}"
+NCNN_REV="71c7b46a62f3ab6705ac3c8abc2a1aa9030812eb"
+LIBJPEG_TURBO_VER="3.1.0"
+
+BUILD_ROOT="${ROOT_DIR}/.private/wasm-build"
+OUT_DIR="${ROOT_DIR}/frontend/public/assets"
+mkdir -p "${BUILD_ROOT}" "${OUT_DIR}"
+
+# Prepare pinned ncnn source (reuse .private/native-tools/ncnn if present)
+if [ -d "${ROOT_DIR}/.private/native-tools/ncnn/CMakeLists.txt" ] || [ -f "${ROOT_DIR}/.private/native-tools/ncnn/CMakeLists.txt" ]; then
+    NCNN_SRC="/work/.private/native-tools/ncnn"
+else
+    if [ ! -f "${BUILD_ROOT}/ncnn/CMakeLists.txt" ]; then
+        git clone --filter=blob:none --no-checkout https://github.com/Tencent/ncnn.git "${BUILD_ROOT}/ncnn"
+        git -C "${BUILD_ROOT}/ncnn" checkout "${NCNN_REV}"
+    fi
+    NCNN_SRC="/work/.private/wasm-build/ncnn"
+fi
+
+# Prepare pinned libjpeg-turbo source
+if [ ! -f "${BUILD_ROOT}/libjpeg-turbo-${LIBJPEG_TURBO_VER}/CMakeLists.txt" ]; then
+    echo "Downloading libjpeg-turbo ${LIBJPEG_TURBO_VER}..."
+    curl -fsSL "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LIBJPEG_TURBO_VER}/libjpeg-turbo-${LIBJPEG_TURBO_VER}.tar.gz" \
+        | tar -xz -C "${BUILD_ROOT}"
+fi
+
+docker run --rm \
+    -u "$(id -u):$(id -g)" \
+    -v "${ROOT_DIR}:/work" \
+    -w /work \
+    -e NCNN_SRC="${NCNN_SRC}" \
+    -e LIBJPEG_TURBO_VER="${LIBJPEG_TURBO_VER}" \
+    "${EMSDK_IMAGE}" \
+    bash -euo pipefail -c '
+JOBS="$(nproc)"
+BUILD_ROOT="/work/.private/wasm-build"
+OUT_DIR="/work/frontend/public/assets"
+JPEG_SRC="${BUILD_ROOT}/libjpeg-turbo-${LIBJPEG_TURBO_VER}"
+
+build_variant() {
+    local VARIANT="$1" # st or mt
+    local THREAD_FLAGS=""
+    local NCNN_THREAD_OPTS=""
+    local LINK_THREAD_FLAGS=""
+    local EXTRA_DEFINES=""
+
+    if [ "${VARIANT}" = "mt" ]; then
+        THREAD_FLAGS="-pthread -matomics -mbulk-memory"
+        NCNN_THREAD_OPTS="-DNCNN_THREADS=ON -DNCNN_OPENMP=ON -DNCNN_SIMPLEOMP=ON"
+        LINK_THREAD_FLAGS="-pthread -sPTHREAD_POOL_SIZE=4"
+        EXTRA_DEFINES="-DSWM_MULTITHREADED=1"
+    else
+        NCNN_THREAD_OPTS="-DNCNN_THREADS=OFF -DNCNN_OPENMP=OFF -DNCNN_SIMPLEOMP=OFF"
+    fi
+
+    local JPEG_BUILD="${BUILD_ROOT}/jpeg-${VARIANT}"
+    local JPEG_INST="${BUILD_ROOT}/jpeg-inst-${VARIANT}"
+    if [ ! -f "${JPEG_INST}/lib/libjpeg.a" ]; then
+        echo "=== Building libjpeg-turbo (${VARIANT}) ==="
+        emcmake cmake -S "${JPEG_SRC}" -B "${JPEG_BUILD}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${JPEG_INST}" \
+            -DENABLE_SHARED=OFF \
+            -DENABLE_STATIC=ON \
+            -DWITH_SIMD=OFF \
+            -DWITH_TURBOJPEG=OFF \
+            -DWITH_TESTS=OFF \
+            -DCMAKE_C_FLAGS="-O3 -msimd128 ${THREAD_FLAGS}"
+        cmake --build "${JPEG_BUILD}" -j"${JOBS}"
+        cmake --install "${JPEG_BUILD}"
+    fi
+
+    local NCNN_BUILD="${BUILD_ROOT}/ncnn-${VARIANT}"
+    local NCNN_INST="${BUILD_ROOT}/ncnn-inst-${VARIANT}"
+    if [ ! -f "${NCNN_INST}/lib/libncnn.a" ]; then
+        echo "=== Building ncnn (${VARIANT}) ==="
+        emcmake cmake -S "${NCNN_SRC}" -B "${NCNN_BUILD}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${NCNN_INST}" \
+            ${NCNN_THREAD_OPTS} \
+            -DNCNN_RUNTIME_CPU=OFF \
+            -DNCNN_VULKAN=OFF \
+            -DNCNN_STDIO=ON \
+            -DNCNN_STRING=ON \
+            -DNCNN_PIXEL=ON \
+            -DNCNN_PIXEL_ROTATE=OFF \
+            -DNCNN_PIXEL_AFFINE=OFF \
+            -DNCNN_PIXEL_DRAWING=OFF \
+            -DNCNN_C_API=OFF \
+            -DNCNN_BUILD_TOOLS=OFF \
+            -DNCNN_BUILD_EXAMPLES=OFF \
+            -DNCNN_BUILD_BENCHMARK=OFF \
+            -DNCNN_BUILD_TESTS=OFF \
+            -DCMAKE_C_FLAGS="-O3 -msimd128 ${THREAD_FLAGS}" \
+            -DCMAKE_CXX_FLAGS="-O3 -msimd128 ${THREAD_FLAGS}"
+        cmake --build "${NCNN_BUILD}" -j"${JOBS}"
+        cmake --install "${NCNN_BUILD}"
+    fi
+
+    echo "=== Linking ncnn-worker-${VARIANT}.{js,wasm} ==="
+    em++ -std=c++17 -O3 -msimd128 -ffp-contract=off -fexceptions ${THREAD_FLAGS} ${EXTRA_DEFINES} \
+        -I/work/native/src \
+        -I"${NCNN_INST}/include/ncnn" \
+        -I"${JPEG_INST}/include" \
+        /work/native/src/models.cpp \
+        /work/native/src/crop_selector.cpp \
+        /work/native/src/resize_lean.cpp \
+        /work/native/src/jpeg_lean.cpp \
+        /work/native/wasm/wasm_api.cpp \
+        "${NCNN_INST}/lib/libncnn.a" \
+        "${JPEG_INST}/lib/libjpeg.a" \
+        ${LINK_THREAD_FLAGS} \
+        -sMODULARIZE=1 \
+        -sEXPORT_ES6=1 \
+        -sENVIRONMENT=worker,node \
+        -sALLOW_MEMORY_GROWTH=1 \
+        -sINITIAL_MEMORY=67108864 \
+        -sMAXIMUM_MEMORY=536870912 \
+        -sSTACK_SIZE=2097152 \
+        -sNO_EXIT_RUNTIME=1 \
+        -sEXPORTED_FUNCTIONS="[\"_malloc\",\"_free\",\"_swm_init\",\"_swm_predict_jpeg\",\"_swm_predict_rgba\",\"_swm_reset_allocators\",\"_swm_clear_diagnostics\",\"_swm_get_memory_stats\",\"_swm_dispose\",\"_swm_result_ptr\",\"_swm_result_len\",\"_swm_error_ptr\",\"_swm_diag_mask448_ptr\",\"_swm_diag_mask448_len\",\"_swm_diag_mask224_ptr\",\"_swm_diag_mask224_len\",\"_swm_diag_jpeg_ptr\",\"_swm_diag_jpeg_len\"]" \
+        -sEXPORTED_RUNTIME_METHODS="[\"HEAPU8\",\"UTF8ToString\"]" \
+        -o "${OUT_DIR}/ncnn-worker-${VARIANT}.js"
+}
+
+build_variant st
+build_variant mt
+ls -lh "${OUT_DIR}"/ncnn-worker-*.{js,wasm}
+'
+
+sha256sum "${OUT_DIR}"/ncnn-worker-*.{js,wasm}

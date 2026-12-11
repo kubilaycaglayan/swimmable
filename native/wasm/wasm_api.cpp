@@ -1,0 +1,459 @@
+#include "crop_selector.h"
+#include "image.h"
+#include "jpeg_lean.h"
+#include "models.h"
+#include "resize_lean.h"
+
+#include <allocator.h>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#include <emscripten/heap.h>
+#include <malloc.h>
+#define SWM_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#else
+#define SWM_EXPORT extern "C"
+#endif
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double elapsed_ms(Clock::time_point a, Clock::time_point b) {
+    return std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+size_t current_wasm_heap_bytes() {
+#ifdef __EMSCRIPTEN__
+    return emscripten_get_heap_size();
+#else
+    return 0;
+#endif
+}
+
+struct MallocStats {
+    size_t used = 0;
+    size_t free_bytes = 0;
+};
+
+MallocStats current_malloc_stats() {
+#ifdef __EMSCRIPTEN__
+    struct mallinfo mi = mallinfo();
+    return {static_cast<size_t>(mi.uordblks), static_cast<size_t>(mi.fordblks)};
+#else
+    return {};
+#endif
+}
+
+std::string json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (static_cast<unsigned char>(c) >= 0x20) out += c;
+    }
+    return out;
+}
+
+#ifdef SWM_MULTITHREADED
+using PoolAllocatorType = ncnn::PoolAllocator;
+constexpr bool kMultithreaded = true;
+#else
+using PoolAllocatorType = ncnn::UnlockedPoolAllocator;
+constexpr bool kMultithreaded = false;
+#endif
+
+#ifdef __wasm_simd128__
+constexpr bool kSimdEnabled = true;
+#else
+constexpr bool kSimdEnabled = false;
+#endif
+
+struct EngineState {
+    std::unique_ptr<PoolAllocatorType> blob_allocator;
+    std::unique_ptr<PoolAllocatorType> workspace_allocator;
+    std::unique_ptr<swimmable::Models> models;
+    int num_threads = 1;
+    bool use_fp16 = false;
+    uint64_t allocator_clear_count = 0;
+
+    std::string last_result_json;
+    std::string last_memory_json;
+    std::string last_error;
+
+    std::vector<uint8_t> diag_mask448;
+    std::vector<uint8_t> diag_mask224;
+    std::vector<uint8_t> diag_model_input_jpeg;
+
+    void clear_diagnostics() {
+        diag_mask448.clear();
+        diag_mask448.shrink_to_fit();
+        diag_mask224.clear();
+        diag_mask224.shrink_to_fit();
+        diag_model_input_jpeg.clear();
+        diag_model_input_jpeg.shrink_to_fit();
+    }
+
+    void clear_allocators() {
+        if (blob_allocator) blob_allocator->clear();
+        if (workspace_allocator) workspace_allocator->clear();
+        ++allocator_clear_count;
+    }
+};
+
+EngineState g_state;
+
+int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnostics) {
+    if (!g_state.models) {
+        g_state.last_error = "engine_not_initialized";
+        return 1;
+    }
+    g_state.clear_diagnostics();
+    const int input_w = source.width;
+    const int input_h = source.height;
+    const size_t heap_before = current_wasm_heap_bytes();
+    const auto t_total_start = Clock::now();
+
+    double seg_resize_ms = 0.0;
+    double seg_extract_ms = 0.0;
+    double mask_resize_ms = 0.0;
+    double crop_select_ms = 0.0;
+    double crop_lanczos_ms = 0.0;
+    double jpeg_roundtrip_ms = 0.0;
+    double reg_extract_ms = 0.0;
+    double allocator_clear_ms = 0.0;
+
+    // 1. Segmentation resize + normalize
+    auto t0 = Clock::now();
+    ncnn::Mat seg_input = swimmable::segmentation_tensor_lean(source);
+    auto t1 = Clock::now();
+    seg_resize_ms = elapsed_ms(t0, t1);
+
+    // 2. Segmentation inference
+    std::vector<uint8_t> mask448 = g_state.models->segment(seg_input);
+    seg_input.release();
+    auto t2 = Clock::now();
+    seg_extract_ms = elapsed_ms(t1, t2);
+    const size_t heap_after_segment = current_wasm_heap_bytes();
+
+    // 3. Selector mask 448 -> 224
+    std::vector<uint8_t> mask224 = swimmable::selector_mask_lean(mask448.data());
+    auto t3 = Clock::now();
+    mask_resize_ms = elapsed_ms(t2, t3);
+
+    int water_pixels = 0;
+    for (uint8_t v : mask224) water_pixels += (v != 0);
+
+    // 4. Crop selection
+    std::vector<uint8_t> black(224 * 224, 0);
+    auto selected = swimmable::select_crop(mask224.data(), black.data(), 224, 224);
+    auto t4 = Clock::now();
+    crop_select_ms = elapsed_ms(t3, t4);
+
+    if (return_diagnostics) {
+        g_state.diag_mask448 = std::move(mask448);
+        g_state.diag_mask224 = mask224;
+    } else {
+        mask448.clear();
+        mask448.shrink_to_fit();
+    }
+
+    if (!selected) {
+        source = swimmable::Image{};
+        auto tc0 = Clock::now();
+        g_state.clear_allocators();
+        auto tc1 = Clock::now();
+        allocator_clear_ms = elapsed_ms(tc0, tc1);
+        const double total_ms = decode_ms + elapsed_ms(t_total_start, tc1);
+        const size_t heap_after_cleanup = current_wasm_heap_bytes();
+        const auto mstats = current_malloc_stats();
+
+        std::ostringstream oss;
+        oss << "{"
+            << "\"ok\":true,\"no_water\":true,\"score\":null,"
+            << "\"water_pixels\":" << water_pixels << ","
+            << "\"input_width\":" << input_w << ",\"input_height\":" << input_h << ","
+            << "\"has_diagnostics\":" << (return_diagnostics ? "true" : "false") << ","
+            << "\"timings\":{"
+            << "\"decode_ms\":" << decode_ms << ","
+            << "\"seg_resize_ms\":" << seg_resize_ms << ","
+            << "\"seg_extract_ms\":" << seg_extract_ms << ","
+            << "\"mask_resize_ms\":" << mask_resize_ms << ","
+            << "\"crop_select_ms\":" << crop_select_ms << ","
+            << "\"crop_lanczos_ms\":0,\"jpeg_roundtrip_ms\":0,\"reg_extract_ms\":0,"
+            << "\"allocator_clear_ms\":" << allocator_clear_ms << ","
+            << "\"total_ms\":" << total_ms << "},"
+            << "\"memory\":{"
+            << "\"heap_before_bytes\":" << heap_before << ","
+            << "\"heap_after_segment_bytes\":" << heap_after_segment << ","
+            << "\"heap_after_regress_bytes\":" << heap_after_segment << ","
+            << "\"heap_after_cleanup_bytes\":" << heap_after_cleanup << ","
+            << "\"malloc_used_bytes\":" << mstats.used << ","
+            << "\"malloc_free_bytes\":" << mstats.free_bytes << ","
+            << "\"allocator_cleared\":true}"
+            << "}";
+        g_state.last_result_json = oss.str();
+        return 0;
+    }
+
+    // 5. Crop Lanczos4 resize + mask apply
+    const auto box = selected->box;
+    const int x0 = std::clamp(int(std::floor(double(box[0]) * source.width / 224.0)), 0, source.width);
+    const int x1 = std::max(x0 + 1, std::min(source.width, int(std::ceil(double(box[2]) * source.width / 224.0))));
+    const int y0 = std::clamp(int(std::floor(double(box[1]) * source.height / 224.0)), 0, source.height);
+    const int y1 = std::max(y0 + 1, std::min(source.height, int(std::ceil(double(box[3]) * source.height / 224.0))));
+    const double scale = std::min(224.0 / (x1 - x0), 224.0 / (y1 - y0));
+    const int w = std::clamp(int(std::nearbyint((x1 - x0) * scale)), 1, 224);
+    const int h = std::clamp(int(std::nearbyint((y1 - y0) * scale)), 1, 224);
+    const int ox = (224 - w) / 2;
+    const int oy = (224 - h) / 2;
+
+    swimmable::Image canvas{224, 224, swimmable::PixelBuffer(224 * 224 * 3, 0)};
+    const size_t src_stride = size_t(source.width) * 3;
+    const uint8_t* src_roi = source.pixels.data() + size_t(y0) * src_stride + size_t(x0) * 3;
+    const size_t dst_stride = 224 * 3;
+    uint8_t* dst_roi = canvas.pixels.data() + size_t(oy) * dst_stride + size_t(ox) * 3;
+    swimmable::resize_lanczos4_u8(src_roi, x1 - x0, y1 - y0, src_stride, dst_roi, w, h, dst_stride, 3);
+
+    // Release large source image immediately before mask/JPEG/regression.
+    source = swimmable::Image{};
+
+    std::vector<uint8_t> resized_mask(size_t(w) * size_t(h));
+    const uint8_t* mask_roi = mask224.data() + size_t(box[1]) * 224 + size_t(box[0]);
+    swimmable::resize_nearest_exact_u8(mask_roi, box[2] - box[0], box[3] - box[1], 224,
+                                       resized_mask.data(), w, h, size_t(w), 1);
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = dst_roi + size_t(y) * dst_stride;
+        const uint8_t* mrow = resized_mask.data() + size_t(y) * size_t(w);
+        for (int x = 0; x < w; ++x) {
+            if (!mrow[x]) {
+                row[size_t(x) * 3 + 0] = 0;
+                row[size_t(x) * 3 + 1] = 0;
+                row[size_t(x) * 3 + 2] = 0;
+            }
+        }
+    }
+    auto t5 = Clock::now();
+    crop_lanczos_ms = elapsed_ms(t4, t5);
+
+    // 6. Q95 4:4:4 JPEG round-trip + regression tensor
+    std::vector<uint8_t> jpeg = swimmable::encode_jpeg_memory_lean(canvas);
+    canvas = swimmable::Image{};
+    swimmable::Image decoded_input = swimmable::decode_jpeg_memory_exif(jpeg.data(), jpeg.size());
+    ncnn::Mat reg_input = swimmable::regression_tensor_lean(decoded_input);
+    decoded_input = swimmable::Image{};
+    if (return_diagnostics) {
+        g_state.diag_model_input_jpeg = std::move(jpeg);
+    } else {
+        jpeg.clear();
+        jpeg.shrink_to_fit();
+    }
+    auto t6 = Clock::now();
+    jpeg_roundtrip_ms = elapsed_ms(t5, t6);
+
+    // 7. Regression inference
+    const float score = g_state.models->regress(reg_input);
+    reg_input.release();
+    auto t7 = Clock::now();
+    reg_extract_ms = elapsed_ms(t6, t7);
+    const size_t heap_after_regress = current_wasm_heap_bytes();
+
+    // 8. Clear ncnn allocator pools explicitly after every capture
+    g_state.clear_allocators();
+    auto t8 = Clock::now();
+    allocator_clear_ms = elapsed_ms(t7, t8);
+    const double total_ms = decode_ms + elapsed_ms(t_total_start, t8);
+    const size_t heap_after_cleanup = current_wasm_heap_bytes();
+    const auto mstats = current_malloc_stats();
+
+    std::ostringstream oss;
+    oss.precision(7);
+    oss << "{"
+        << "\"ok\":true,\"no_water\":false,\"score\":" << score << ","
+        << "\"crop_box\":[" << box[0] << "," << box[1] << "," << box[2] << "," << box[3] << "],"
+        << "\"source_box\":[" << x0 << "," << y0 << "," << x1 << "," << y1 << "],"
+        << "\"fit\":[" << w << "," << h << "," << ox << "," << oy << "],"
+        << "\"water_pixels\":" << water_pixels << ","
+        << "\"input_width\":" << input_w << ",\"input_height\":" << input_h << ","
+        << "\"has_diagnostics\":" << (return_diagnostics ? "true" : "false") << ","
+        << "\"timings\":{"
+        << "\"decode_ms\":" << decode_ms << ","
+        << "\"seg_resize_ms\":" << seg_resize_ms << ","
+        << "\"seg_extract_ms\":" << seg_extract_ms << ","
+        << "\"mask_resize_ms\":" << mask_resize_ms << ","
+        << "\"crop_select_ms\":" << crop_select_ms << ","
+        << "\"crop_lanczos_ms\":" << crop_lanczos_ms << ","
+        << "\"jpeg_roundtrip_ms\":" << jpeg_roundtrip_ms << ","
+        << "\"reg_extract_ms\":" << reg_extract_ms << ","
+        << "\"allocator_clear_ms\":" << allocator_clear_ms << ","
+        << "\"total_ms\":" << total_ms << "},"
+        << "\"memory\":{"
+        << "\"heap_before_bytes\":" << heap_before << ","
+        << "\"heap_after_segment_bytes\":" << heap_after_segment << ","
+        << "\"heap_after_regress_bytes\":" << heap_after_regress << ","
+        << "\"heap_after_cleanup_bytes\":" << heap_after_cleanup << ","
+        << "\"malloc_used_bytes\":" << mstats.used << ","
+        << "\"malloc_free_bytes\":" << mstats.free_bytes << ","
+        << "\"allocator_cleared\":true}"
+        << "}";
+    g_state.last_result_json = oss.str();
+    return 0;
+}
+
+}  // namespace
+
+SWM_EXPORT int swm_init(const char* seg_param, int seg_param_len,
+                        const uint8_t* seg_bin, int seg_bin_len,
+                        const char* reg_param, int reg_param_len,
+                        const uint8_t* reg_bin, int reg_bin_len,
+                        int num_threads, int use_fp16) {
+    try {
+        g_state.last_error.clear();
+        g_state.models.reset();
+        g_state.clear_diagnostics();
+
+        g_state.blob_allocator = std::make_unique<PoolAllocatorType>();
+        g_state.workspace_allocator = std::make_unique<PoolAllocatorType>();
+        g_state.blob_allocator->set_size_compare_ratio(0.f);
+        g_state.workspace_allocator->set_size_compare_ratio(0.f);
+
+        const int clamped_threads = kMultithreaded ? std::clamp(num_threads, 1, 4) : 1;
+        swimmable::ModelOptions opts;
+        opts.num_threads = clamped_threads;
+        opts.blob_allocator = g_state.blob_allocator.get();
+        opts.workspace_allocator = g_state.workspace_allocator.get();
+        opts.use_fp16_packed = (use_fp16 != 0);
+        opts.use_fp16_storage = (use_fp16 != 0);
+        opts.use_fp16_arithmetic = (use_fp16 != 0);
+
+        std::string sp(seg_param, static_cast<size_t>(seg_param_len));
+        std::vector<uint8_t> sb(seg_bin, seg_bin + static_cast<size_t>(seg_bin_len));
+        std::string rp(reg_param, static_cast<size_t>(reg_param_len));
+        std::vector<uint8_t> rb(reg_bin, reg_bin + static_cast<size_t>(reg_bin_len));
+
+        g_state.models = std::make_unique<swimmable::Models>(
+            std::move(sp), std::move(sb), std::move(rp), std::move(rb), opts);
+        g_state.num_threads = clamped_threads;
+        g_state.use_fp16 = (use_fp16 != 0);
+        g_state.clear_allocators();
+        return 0;
+    } catch (const std::exception& e) {
+        g_state.last_error = e.what();
+        return 1;
+    } catch (...) {
+        g_state.last_error = "unknown_init_error";
+        return 1;
+    }
+}
+
+SWM_EXPORT int swm_predict_jpeg(const uint8_t* jpeg_bytes, int jpeg_len, int return_diagnostics) {
+    try {
+        g_state.last_error.clear();
+        const auto t0 = Clock::now();
+        swimmable::Image img = swimmable::decode_jpeg_memory_exif(jpeg_bytes, static_cast<size_t>(jpeg_len));
+        const auto t1 = Clock::now();
+        return run_pipeline(std::move(img), elapsed_ms(t0, t1), return_diagnostics != 0);
+    } catch (const std::exception& e) {
+        g_state.clear_allocators();
+        g_state.last_error = e.what();
+        return 1;
+    } catch (...) {
+        g_state.clear_allocators();
+        g_state.last_error = "unknown_predict_jpeg_error";
+        return 1;
+    }
+}
+
+SWM_EXPORT int swm_predict_rgba(const uint8_t* rgba_bytes, int width, int height, int return_diagnostics) {
+    try {
+        g_state.last_error.clear();
+        if (!rgba_bytes || width <= 0 || height <= 0 || uint64_t(width) * uint64_t(height) > 50000000ULL) {
+            g_state.last_error = "invalid_rgba_dimensions";
+            return 1;
+        }
+        const auto t0 = Clock::now();
+        const size_t pixel_count = size_t(width) * size_t(height);
+        swimmable::Image img{width, height, swimmable::PixelBuffer(pixel_count * 3)};
+        uint8_t* dst = img.pixels.data();
+        const uint8_t* src = rgba_bytes;
+        for (size_t i = 0; i < pixel_count; ++i) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+            dst += 3;
+            src += 4;
+        }
+        const auto t1 = Clock::now();
+        return run_pipeline(std::move(img), elapsed_ms(t0, t1), return_diagnostics != 0);
+    } catch (const std::exception& e) {
+        g_state.clear_allocators();
+        g_state.last_error = e.what();
+        return 1;
+    } catch (...) {
+        g_state.clear_allocators();
+        g_state.last_error = "unknown_predict_rgba_error";
+        return 1;
+    }
+}
+
+SWM_EXPORT void swm_reset_allocators() {
+    g_state.clear_diagnostics();
+    g_state.clear_allocators();
+}
+
+SWM_EXPORT void swm_clear_diagnostics() {
+    g_state.clear_diagnostics();
+}
+
+SWM_EXPORT const char* swm_get_memory_stats() {
+    const size_t heap_bytes = current_wasm_heap_bytes();
+    const auto mstats = current_malloc_stats();
+    std::ostringstream oss;
+    oss << "{"
+        << "\"wasm_heap_bytes\":" << heap_bytes << ","
+        << "\"malloc_used_bytes\":" << mstats.used << ","
+        << "\"malloc_free_bytes\":" << mstats.free_bytes << ","
+        << "\"allocator_clear_count\":" << g_state.allocator_clear_count << ","
+        << "\"initialized\":" << (g_state.models ? "true" : "false") << ","
+        << "\"multithreaded\":" << (kMultithreaded ? "true" : "false") << ","
+        << "\"simd_enabled\":" << (kSimdEnabled ? "true" : "false") << ","
+        << "\"num_threads\":" << g_state.num_threads << ","
+        << "\"use_fp16\":" << (g_state.use_fp16 ? "true" : "false")
+        << "}";
+    g_state.last_memory_json = oss.str();
+    return g_state.last_memory_json.c_str();
+}
+
+SWM_EXPORT void swm_dispose() {
+    g_state.models.reset();
+    g_state.clear_diagnostics();
+    g_state.clear_allocators();
+    g_state.blob_allocator.reset();
+    g_state.workspace_allocator.reset();
+    g_state.last_result_json.clear();
+    g_state.last_memory_json.clear();
+    g_state.last_error.clear();
+}
+
+SWM_EXPORT const char* swm_result_ptr() { return g_state.last_result_json.c_str(); }
+SWM_EXPORT int swm_result_len() { return static_cast<int>(g_state.last_result_json.size()); }
+SWM_EXPORT const char* swm_error_ptr() { return g_state.last_error.c_str(); }
+SWM_EXPORT const uint8_t* swm_diag_mask448_ptr() { return g_state.diag_mask448.empty() ? nullptr : g_state.diag_mask448.data(); }
+SWM_EXPORT int swm_diag_mask448_len() { return static_cast<int>(g_state.diag_mask448.size()); }
+SWM_EXPORT const uint8_t* swm_diag_mask224_ptr() { return g_state.diag_mask224.empty() ? nullptr : g_state.diag_mask224.data(); }
+SWM_EXPORT int swm_diag_mask224_len() { return static_cast<int>(g_state.diag_mask224.size()); }
+SWM_EXPORT const uint8_t* swm_diag_jpeg_ptr() { return g_state.diag_model_input_jpeg.empty() ? nullptr : g_state.diag_model_input_jpeg.data(); }
+SWM_EXPORT int swm_diag_jpeg_len() { return static_cast<int>(g_state.diag_model_input_jpeg.size()); }

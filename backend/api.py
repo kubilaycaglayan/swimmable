@@ -188,11 +188,28 @@ MOBILE_MODELS = {
     "regressor": ("regressor-fast-v2.2.onnx", "MOBILE_REGRESSOR", "a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4"),
 }
 
+MOBILE_NCNN_MODELS = {
+    "segmenter_param": ("segformer_b0_step1_448.ncnn.param", "MOBILE_NCNN_SEG_PARAM", "81ccebe5e71317a60101add8965759da6f8107169e75858f07e9944cf3c23344"),
+    "segmenter_bin": ("segformer_b0_step1_448.ncnn.bin", "MOBILE_NCNN_SEG_BIN", "2afb0a2fb6260fc153c26032c07a5341f8f895382b33f0abbdce2f21ac139011"),
+    "regressor_param": ("regressor_fast_v2.2.ncnn.param", "MOBILE_NCNN_REG_PARAM", "e215c7e31b5405d216be218bbde5faf989fc8d39af167aa080eb958ba9a4f871"),
+    "regressor_bin": ("regressor_fast_v2.2.ncnn.bin", "MOBILE_NCNN_REG_BIN", "75f42fe285449d4cd6acff1bf2ea3ce579bd00716699ceb79066b627fd680516"),
+}
+
 
 def mobile_model_config(env_name: str, default_hash: str):
     path = Path(os.environ.get(env_name, ""))
     if not path.is_file():
         fail("model_unavailable", 503)
+    return path, os.environ.get(f"{env_name}_SHA256", default_hash)
+
+
+def optional_mobile_model_config(env_name: str, default_hash: str):
+    raw = os.environ.get(env_name, "")
+    if not raw:
+        return None
+    path = Path(raw)
+    if not path.is_file():
+        return None
     return path, os.environ.get(f"{env_name}_SHA256", default_hash)
 
 
@@ -209,13 +226,30 @@ def mobile_inference_manifest(request: Request, response: Response):
             "bytes": path.stat().st_size,
             "checkpoint": os.environ.get(f"{env_name}_CHECKPOINT", path.stem),
         }
-    return {"version": os.environ.get("MOBILE_MODEL_VERSION", "fast-v2.2"), "models": models}
+    ncnn_models = {}
+    for role, (name, env_name, default_hash) in MOBILE_NCNN_MODELS.items():
+        found = optional_mobile_model_config(env_name, default_hash)
+        if found is None:
+            ncnn_models = {}
+            break
+        path, digest = found
+        ncnn_models[role] = {
+            "url": f"/api/admin/mobile-inference/models/{name}",
+            "sha256": digest,
+            "bytes": path.stat().st_size,
+            "checkpoint": path.name.replace(".ncnn.param", "").replace(".ncnn.bin", ""),
+        }
+    payload = {"version": os.environ.get("MOBILE_MODEL_VERSION", "fast-v2.2"), "models": models}
+    if ncnn_models:
+        payload["ncnn"] = ncnn_models
+    return payload
 
 
 @app.get("/api/admin/mobile-inference/models/{model_name}")
 def mobile_inference_model(model_name: str, request: Request):
     session(request)
-    config = next((entry for entry in MOBILE_MODELS.values() if entry[0] == model_name), None)
+    all_models = list(MOBILE_MODELS.values()) + list(MOBILE_NCNN_MODELS.values())
+    config = next((entry for entry in all_models if entry[0] == model_name), None)
     if config is None:
         fail("model_not_found", 404)
     _, env_name, default_hash = config
@@ -227,6 +261,7 @@ def mobile_inference_model(model_name: str, request: Request):
     return FileResponse(path, media_type="application/octet-stream", headers={
         "Cache-Control": "private, no-store, no-cache, max-age=0",
         "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin",
         "ETag": f'"{digest}"',
     })
 
