@@ -116,3 +116,81 @@ public:
     }
 };
 DEFINE_LAYER_CREATOR(InterpAdd)
+
+// Fused ReLU + 1x1 Convolution (256->2) with zero im2col workspace, supporting elempack=1 and elempack=4.
+class ReLUConv1x1Head : public ncnn::Layer {
+public:
+    ReLUConv1x1Head() { one_blob_only = true; support_packing = true; }
+    int load_param(const ncnn::ParamDict& pd) override {
+        num_output_ = pd.get(0, 2);
+        bias_term_ = pd.get(5, 1);
+        weight_data_size_ = pd.get(6, 512);
+        return 0;
+    }
+    int load_model(const ncnn::ModelBin& mb) override {
+        weight_data_ = mb.load(weight_data_size_, 0);
+        if (weight_data_.empty()) return -100;
+        if (bias_term_) {
+            bias_data_ = mb.load(num_output_, 1);
+            if (bias_data_.empty()) return -100;
+        }
+        return 0;
+    }
+    int forward(const ncnn::Mat& bottom_blob, ncnn::Mat& top_blob, const ncnn::Option& opt) const override {
+        const int ep = bottom_blob.elempack;
+        if (bottom_blob.dims != 3 || (ep != 1 && ep != 4)) return -1;
+        const int w = bottom_blob.w, h = bottom_blob.h;
+        const int in_c = bottom_blob.c * ep;
+        if (in_c * num_output_ != weight_data_size_) return -1;
+
+        top_blob.create(w, h, num_output_, 4u, 1, opt.blob_allocator);
+        if (top_blob.empty()) return -100;
+
+        const float* wptr_all = weight_data_;
+        const float* bptr = bias_term_ ? (const float*)bias_data_ : nullptr;
+        const int hw = w * h;
+
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int p = 0; p < num_output_; ++p) {
+            const float* wp = wptr_all + p * in_c;
+            float* out = top_blob.channel(p);
+            const float bias = bptr ? bptr[p] : 0.f;
+            for (int i = 0; i < hw; ++i) out[i] = bias;
+
+            if (ep == 4) {
+                for (int q = 0; q < bottom_blob.c; ++q) {
+                    const float w0 = wp[q * 4 + 0];
+                    const float w1 = wp[q * 4 + 1];
+                    const float w2 = wp[q * 4 + 2];
+                    const float w3 = wp[q * 4 + 3];
+                    const float* sp = bottom_blob.channel(q);
+                    for (int i = 0; i < hw; ++i) {
+                        const float v0 = sp[0] > 0.f ? sp[0] : 0.f;
+                        const float v1 = sp[1] > 0.f ? sp[1] : 0.f;
+                        const float v2 = sp[2] > 0.f ? sp[2] : 0.f;
+                        const float v3 = sp[3] > 0.f ? sp[3] : 0.f;
+                        out[i] += v0 * w0 + v1 * w1 + v2 * w2 + v3 * w3;
+                        sp += 4;
+                    }
+                }
+            } else {
+                for (int q = 0; q < in_c; ++q) {
+                    const float wq = wp[q];
+                    const float* sp = bottom_blob.channel(q);
+                    for (int i = 0; i < hw; ++i) {
+                        const float v = sp[i] > 0.f ? sp[i] : 0.f;
+                        out[i] += v * wq;
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+private:
+    int num_output_ = 2;
+    int bias_term_ = 1;
+    int weight_data_size_ = 512;
+    ncnn::Mat weight_data_;
+    ncnn::Mat bias_data_;
+};
+DEFINE_LAYER_CREATOR(ReLUConv1x1Head)
