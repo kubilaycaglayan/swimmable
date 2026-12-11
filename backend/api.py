@@ -219,7 +219,11 @@ def mobile_inference_manifest(request: Request, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
     models = {}
     for role, (name, env_name, default_hash) in MOBILE_MODELS.items():
-        path, digest = mobile_model_config(env_name, default_hash)
+        found = optional_mobile_model_config(env_name, default_hash)
+        if found is None:
+            models = {}
+            break
+        path, digest = found
         models[role] = {
             "url": f"/api/admin/mobile-inference/models/{name}",
             "sha256": digest,
@@ -228,20 +232,16 @@ def mobile_inference_manifest(request: Request, response: Response):
         }
     ncnn_models = {}
     for role, (name, env_name, default_hash) in MOBILE_NCNN_MODELS.items():
-        found = optional_mobile_model_config(env_name, default_hash)
-        if found is None:
-            ncnn_models = {}
-            break
-        path, digest = found
+        path, digest = mobile_model_config(env_name, default_hash)
         ncnn_models[role] = {
             "url": f"/api/admin/mobile-inference/models/{name}",
             "sha256": digest,
             "bytes": path.stat().st_size,
             "checkpoint": path.name.replace(".ncnn.param", "").replace(".ncnn.bin", ""),
         }
-    payload = {"version": os.environ.get("MOBILE_MODEL_VERSION", "fast-v2.2"), "models": models}
-    if ncnn_models:
-        payload["ncnn"] = ncnn_models
+    payload = {"version": os.environ.get("MOBILE_MODEL_VERSION", "fast-v2.2"), "ncnn": ncnn_models}
+    if models:
+        payload["models"] = models
     return payload
 
 
