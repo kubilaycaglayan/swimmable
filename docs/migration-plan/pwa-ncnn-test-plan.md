@@ -100,3 +100,9 @@ The experiment is **successful** when all four hold on the iPhone 13 Pro install
 2. **No iOS PWA shutdown:** Zero blank pages, reloads, or `interrupted` crash checkpoints across repeated captures and background/foreground transitions.
 3. **Correct predictions:** Saved-JPEG and live-camera waviness scores match the Linux ncnn reference (within expected float tolerance) and produce valid water masks & crops.
 4. **Complete diagnostics:** Every run (preload, captures 1..N, post-capture idle samples, and any errors) is durably captured and queryable in `mobile_inference_diagnostics`.
+
+---
+
+## 5. Recorded Results
+
+See [pwa-ncnn-test-results.md](pwa-ncnn-test-results.md) for the iPhone 13 Pro trial results and pre-deploy parity benchmarks.
