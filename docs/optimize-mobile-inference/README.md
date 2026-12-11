@@ -41,7 +41,7 @@ Lock the agenda items in Section 4 (target RAM/FPS budgets, COOP/COEP strategy, 
 2. Remove `onnxruntime-web` dependency (~28 MB `.wasm` + 135 KB JS chunk) and legacy `memoryTest` UI controls from the active frontend bundle.
 3. Keep `/admin` clean with only the active `ncnn` pipeline and lightweight telemetry.
 
-### Phase 3 — RAM Reduction (Universal Mobile Readiness)
+### Phase 3 — RAM Reduction (Universal Mobile Readiness) ([phase-3-ram-plan.md](phase-3-ram-plan.md))
 Target: **≤ 180 MiB total WebContent RAM** (Wasm heap **≤ 110–130 MiB**, down from 289–331 MiB) so **3 GB older phones** run safely.
 1. **Profile peak Wasm allocations** inside `segformer-b0` + `ncnn` pools + image buffers (find why Capture 1 jumps +200 MiB over ready heap).
 2. **FP16 model weights (`ncnn` FP16 storage):** Halve weight size (~31 MB → ~15.5 MB download & RAM) and verify score drift ≤ 0.01.
