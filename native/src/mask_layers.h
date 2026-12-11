@@ -194,3 +194,186 @@ private:
     ncnn::Mat bias_data_;
 };
 DEFINE_LAYER_CREATOR(ReLUConv1x1Head)
+
+// Fused per-pixel tiled SegFormer decode head:
+// Takes [feat63 (112x112x32), f2 (56x56x256), f1 (28x28x256), f0 (14x14x256)] and computes
+// conv_f3(32->256) + bilinear_interp(f2,f1,f0) + ReLU + conv_44(256->2) using a 1 KB L1 stack buffer.
+// Eliminates the entire 12.25 MiB (112x112x256) accumulator tensor with exact parity.
+class FusedTiledDecodeHead : public ncnn::Layer {
+public:
+    FusedTiledDecodeHead() { one_blob_only = false; support_packing = true; }
+    int load_param(const ncnn::ParamDict& pd) override {
+        mid_c_ = pd.get(0, 256);
+        in_c_ = pd.get(1, 32);
+        out_c_ = pd.get(2, 2);
+        return 0;
+    }
+    int load_model(const ncnn::ModelBin& mb) override {
+        w_f3_ = mb.load(mid_c_ * in_c_, 0);
+        b_f3_ = mb.load(mid_c_, 1);
+        w_44_ = mb.load(out_c_ * mid_c_, 0);
+        b_44_ = mb.load(out_c_, 1);
+        if (w_f3_.empty() || b_f3_.empty() || w_44_.empty() || b_44_.empty()) return -100;
+        // Pre-transpose w_f3 from [mid_c, in_c] to [in_c, mid_c] for contiguous SIMD accumulation
+        w_f3_t_.resize(size_t(in_c_) * size_t(mid_c_));
+        const float* wf = w_f3_;
+        for (int m = 0; m < mid_c_; ++m) {
+            for (int c = 0; c < in_c_; ++c) {
+                w_f3_t_[size_t(c) * size_t(mid_c_) + size_t(m)] = wf[size_t(m) * size_t(in_c_) + size_t(c)];
+            }
+        }
+        w_f3_.release();
+        return 0;
+    }
+    int forward(const std::vector<ncnn::Mat>& bottom_blobs, std::vector<ncnn::Mat>& top_blobs, const ncnn::Option& opt) const override {
+        if (bottom_blobs.size() != 4) return -1;
+        const ncnn::Mat& f63 = bottom_blobs[0];
+        const ncnn::Mat& f2 = bottom_blobs[1];
+        const ncnn::Mat& f1 = bottom_blobs[2];
+        const ncnn::Mat& f0 = bottom_blobs[3];
+        if (f63.dims != 3 || f2.dims != 3 || f1.dims != 3 || f0.dims != 3) return -1;
+
+        const int dw = f63.w, dh = f63.h;
+        const int ep63 = f63.elempack;
+        const int ep2 = f2.elempack, ep1 = f1.elempack, ep0 = f0.elempack;
+        if ((ep63 != 1 && ep63 != 4) || (ep2 != 1 && ep2 != 4) || (ep1 != 1 && ep1 != 4) || (ep0 != 1 && ep0 != 4))
+            return -1;
+
+        ncnn::Mat& top_blob = top_blobs[0];
+        top_blob.create(dw, dh, out_c_, 4u, 1, opt.blob_allocator);
+        if (top_blob.empty()) return -100;
+
+        struct BilinTab {
+            std::vector<int> x0, x1, y0, y1;
+            std::vector<float> ax, ay;
+        };
+        auto build_tab = [&](int sw, int sh, int ep) {
+            BilinTab t;
+            t.x0.resize(dw); t.x1.resize(dw); t.ax.resize(dw);
+            t.y0.resize(dh); t.y1.resize(dh); t.ay.resize(dh);
+            const float sx_scale = float(sw) / float(dw);
+            const float sy_scale = float(sh) / float(dh);
+            for (int dx = 0; dx < dw; ++dx) {
+                float fx = (dx + 0.5f) * sx_scale - 0.5f;
+                int sx = int(std::floor(fx));
+                fx -= sx;
+                if (sx < 0) { sx = 0; fx = 0.f; }
+                if (sx >= sw - 1) { sx = std::max(0, sw - 2); fx = (sw > 1) ? 1.f : 0.f; }
+                t.x0[dx] = sx * ep;
+                t.x1[dx] = std::min(sx + 1, sw - 1) * ep;
+                t.ax[dx] = fx;
+            }
+            for (int dy = 0; dy < dh; ++dy) {
+                float fy = (dy + 0.5f) * sy_scale - 0.5f;
+                int sy = int(std::floor(fy));
+                fy -= sy;
+                if (sy < 0) { sy = 0; fy = 0.f; }
+                if (sy >= sh - 1) { sy = std::max(0, sh - 2); fy = (sh > 1) ? 1.f : 0.f; }
+                t.y0[dy] = sy;
+                t.y1[dy] = std::min(sy + 1, sh - 1);
+                t.ay[dy] = fy;
+            }
+            return t;
+        };
+
+        const BilinTab tab2 = build_tab(f2.w, f2.h, ep2);
+        const BilinTab tab1 = build_tab(f1.w, f1.h, ep1);
+        const BilinTab tab0 = build_tab(f0.w, f0.h, ep0);
+
+        const float* bf3 = b_f3_;
+        const float* wf3t = w_f3_t_.data();
+        const float* w44_0 = (const float*)w_44_;
+        const float* w44_1 = (const float*)w_44_ + mid_c_;
+        const float b44_0 = ((const float*)b_44_)[0];
+        const float b44_1 = ((const float*)b_44_)[1];
+        float* out_ch0 = top_blob.channel(0);
+        float* out_ch1 = top_blob.channel(1);
+
+        #pragma omp parallel for num_threads(opt.num_threads)
+        for (int dy = 0; dy < dh; ++dy) {
+            // Hoist row pointers once per dy (eliminates ~800k channel() calls per frame)
+            const float* f63_r[32];
+            for (int q = 0; q < f63.c; ++q) f63_r[q] = f63.channel(q).row(dy);
+            const float* f2_r0[256]; const float* f2_r1[256];
+            for (int q = 0; q < f2.c; ++q) { f2_r0[q] = f2.channel(q).row(tab2.y0[dy]); f2_r1[q] = f2.channel(q).row(tab2.y1[dy]); }
+            const float* f1_r0[256]; const float* f1_r1[256];
+            for (int q = 0; q < f1.c; ++q) { f1_r0[q] = f1.channel(q).row(tab1.y0[dy]); f1_r1[q] = f1.channel(q).row(tab1.y1[dy]); }
+            const float* f0_r0[256]; const float* f0_r1[256];
+            for (int q = 0; q < f0.c; ++q) { f0_r0[q] = f0.channel(q).row(tab0.y0[dy]); f0_r1[q] = f0.channel(q).row(tab0.y1[dy]); }
+
+            const float fy2_1 = tab2.ay[dy], fy2_0 = 1.f - fy2_1;
+            const float fy1_1 = tab1.ay[dy], fy1_0 = 1.f - fy1_1;
+            const float fy0_1 = tab0.ay[dy], fy0_0 = 1.f - fy0_1;
+
+            auto add_branch_row = [](float* acc, const float* const* r0s, const float* const* r1s,
+                                     int chs, int ep, float fy0, float fy1, int x0, int x1, float fx1) {
+                const float fx0 = 1.f - fx1;
+                const float w00 = fy0 * fx0, w01 = fy0 * fx1, w10 = fy1 * fx0, w11 = fy1 * fx1;
+                if (ep == 4) {
+                    for (int q = 0; q < chs; ++q) {
+                        const float* p00 = r0s[q] + x0;
+                        const float* p01 = r0s[q] + x1;
+                        const float* p10 = r1s[q] + x0;
+                        const float* p11 = r1s[q] + x1;
+                        float* dst = acc + q * 4;
+                        dst[0] += p00[0] * w00 + p01[0] * w01 + p10[0] * w10 + p11[0] * w11;
+                        dst[1] += p00[1] * w00 + p01[1] * w01 + p10[1] * w10 + p11[1] * w11;
+                        dst[2] += p00[2] * w00 + p01[2] * w01 + p10[2] * w10 + p11[2] * w11;
+                        dst[3] += p00[3] * w00 + p01[3] * w01 + p10[3] * w10 + p11[3] * w11;
+                    }
+                } else {
+                    for (int q = 0; q < chs; ++q) {
+                        acc[q] += r0s[q][x0] * w00 + r0s[q][x1] * w01 + r1s[q][x0] * w10 + r1s[q][x1] * w11;
+                    }
+                }
+            };
+
+            float acc[256];
+            for (int dx = 0; dx < dw; ++dx) {
+                for (int m = 0; m < mid_c_; ++m) acc[m] = bf3[m];
+
+                if (ep63 == 4) {
+                    for (int q = 0; q < f63.c; ++q) {
+                        const float* px = f63_r[q] + dx * 4;
+                        const float v0 = px[0], v1 = px[1], v2 = px[2], v3 = px[3];
+                        const float* w0 = wf3t + size_t(q * 4 + 0) * size_t(mid_c_);
+                        const float* w1 = wf3t + size_t(q * 4 + 1) * size_t(mid_c_);
+                        const float* w2 = wf3t + size_t(q * 4 + 2) * size_t(mid_c_);
+                        const float* w3 = wf3t + size_t(q * 4 + 3) * size_t(mid_c_);
+                        for (int m = 0; m < mid_c_; ++m) {
+                            acc[m] += v0 * w0[m] + v1 * w1[m] + v2 * w2[m] + v3 * w3[m];
+                        }
+                    }
+                } else {
+                    for (int q = 0; q < f63.c; ++q) {
+                        const float v = f63_r[q][dx];
+                        const float* wq = wf3t + size_t(q) * size_t(mid_c_);
+                        for (int m = 0; m < mid_c_; ++m) acc[m] += v * wq[m];
+                    }
+                }
+
+                add_branch_row(acc, f2_r0, f2_r1, f2.c, ep2, fy2_0, fy2_1, tab2.x0[dx], tab2.x1[dx], tab2.ax[dx]);
+                add_branch_row(acc, f1_r0, f1_r1, f1.c, ep1, fy1_0, fy1_1, tab1.x0[dx], tab1.x1[dx], tab1.ax[dx]);
+                add_branch_row(acc, f0_r0, f0_r1, f0.c, ep0, fy0_0, fy0_1, tab0.x0[dx], tab0.x1[dx], tab0.ax[dx]);
+
+                float s0 = b44_0, s1 = b44_1;
+                for (int m = 0; m < mid_c_; ++m) {
+                    const float a = acc[m] > 0.f ? acc[m] : 0.f;
+                    s0 += a * w44_0[m];
+                    s1 += a * w44_1[m];
+                }
+                const int idx = dy * dw + dx;
+                out_ch0[idx] = s0;
+                out_ch1[idx] = s1;
+            }
+        }
+        return 0;
+    }
+private:
+    int mid_c_ = 256;
+    int in_c_ = 32;
+    int out_c_ = 2;
+    ncnn::Mat w_f3_, b_f3_, w_44_, b_44_;
+    std::vector<float> w_f3_t_;
+};
+DEFINE_LAYER_CREATOR(FusedTiledDecodeHead)

@@ -74,10 +74,10 @@ build_variant() {
         cmake --install "${JPEG_BUILD}"
     fi
 
-    local NCNN_BUILD="${BUILD_ROOT}/ncnn-${VARIANT}"
-    local NCNN_INST="${BUILD_ROOT}/ncnn-inst-${VARIANT}"
+    local NCNN_BUILD="${BUILD_ROOT}/ncnn-pruned-${VARIANT}"
+    local NCNN_INST="${BUILD_ROOT}/ncnn-pruned-inst-${VARIANT}"
     if [ ! -f "${NCNN_INST}/lib/libncnn.a" ]; then
-        echo "=== Building ncnn (${VARIANT}) ==="
+        echo "=== Building pruned ncnn (${VARIANT}) ==="
         emcmake cmake -S "${NCNN_SRC}" -B "${NCNN_BUILD}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="${NCNN_INST}" \
@@ -90,11 +90,35 @@ build_variant() {
             -DNCNN_PIXEL_ROTATE=OFF \
             -DNCNN_PIXEL_AFFINE=OFF \
             -DNCNN_PIXEL_DRAWING=OFF \
+            -DNCNN_INT8=OFF \
+            -DNCNN_WEIGHT_QUANT=OFF \
+            -DNCNN_DISABLE_RTTI=ON \
             -DNCNN_C_API=OFF \
             -DNCNN_BUILD_TOOLS=OFF \
             -DNCNN_BUILD_EXAMPLES=OFF \
             -DNCNN_BUILD_BENCHMARK=OFF \
             -DNCNN_BUILD_TESTS=OFF \
+            -DWITH_LAYER_argmax=OFF -DWITH_LAYER_batchnorm=OFF -DWITH_LAYER_bias=OFF -DWITH_LAYER_bnll=OFF \
+            -DWITH_LAYER_deconvolution=OFF -DWITH_LAYER_embed=OFF -DWITH_LAYER_exp=OFF -DWITH_LAYER_log=OFF \
+            -DWITH_LAYER_lrn=OFF -DWITH_LAYER_mvn=OFF -DWITH_LAYER_power=OFF -DWITH_LAYER_proposal=OFF \
+            -DWITH_LAYER_reduction=OFF -DWITH_LAYER_roipooling=OFF -DWITH_LAYER_slice=OFF -DWITH_LAYER_spp=OFF \
+            -DWITH_LAYER_threshold=OFF -DWITH_LAYER_tile=OFF -DWITH_LAYER_rnn=OFF -DWITH_LAYER_lstm=OFF \
+            -DWITH_LAYER_unaryop=OFF -DWITH_LAYER_expanddims=OFF -DWITH_LAYER_normalize=OFF -DWITH_LAYER_priorbox=OFF \
+            -DWITH_LAYER_detectionoutput=OFF -DWITH_LAYER_deconvolutiondepthwise=OFF -DWITH_LAYER_shufflechannel=OFF \
+            -DWITH_LAYER_instancenorm=OFF -DWITH_LAYER_reorg=OFF -DWITH_LAYER_yolodetectionoutput=OFF \
+            -DWITH_LAYER_quantize=OFF -DWITH_LAYER_dequantize=OFF -DWITH_LAYER_yolov3detectionoutput=OFF \
+            -DWITH_LAYER_psroipooling=OFF -DWITH_LAYER_roialign=OFF -DWITH_LAYER_requantize=OFF -DWITH_LAYER_selu=OFF \
+            -DWITH_LAYER_pixelshuffle=OFF -DWITH_LAYER_deepcopy=OFF -DWITH_LAYER_statisticspooling=OFF \
+            -DWITH_LAYER_groupnorm=OFF -DWITH_LAYER_softplus=OFF -DWITH_LAYER_gru=OFF -DWITH_LAYER_convolution1d=OFF \
+            -DWITH_LAYER_pooling1d=OFF -DWITH_LAYER_convolutiondepthwise1d=OFF -DWITH_LAYER_convolution3d=OFF \
+            -DWITH_LAYER_convolutiondepthwise3d=OFF -DWITH_LAYER_pooling3d=OFF -DWITH_LAYER_deconvolution1d=OFF \
+            -DWITH_LAYER_deconvolutiondepthwise1d=OFF -DWITH_LAYER_deconvolution3d=OFF \
+            -DWITH_LAYER_deconvolutiondepthwise3d=OFF -DWITH_LAYER_einsum=OFF -DWITH_LAYER_deformableconv2d=OFF \
+            -DWITH_LAYER_glu=OFF -DWITH_LAYER_fold=OFF -DWITH_LAYER_unfold=OFF -DWITH_LAYER_gridsample=OFF \
+            -DWITH_LAYER_cumulativesum=OFF -DWITH_LAYER_copyto=OFF -DWITH_LAYER_erf=OFF -DWITH_LAYER_diag=OFF \
+            -DWITH_LAYER_celu=OFF -DWITH_LAYER_shrink=OFF -DWITH_LAYER_rmsnorm=OFF -DWITH_LAYER_spectrogram=OFF \
+            -DWITH_LAYER_inversespectrogram=OFF -DWITH_LAYER_flip=OFF -DWITH_LAYER_rotaryembed=OFF \
+            -DWITH_LAYER_swiglu=OFF \
             -DCMAKE_C_FLAGS="-O3 -msimd128 ${THREAD_FLAGS}" \
             -DCMAKE_CXX_FLAGS="-O3 -msimd128 ${THREAD_FLAGS}"
         cmake --build "${NCNN_BUILD}" -j"${JOBS}"
@@ -102,7 +126,7 @@ build_variant() {
     fi
 
     echo "=== Linking ncnn-worker-${VARIANT}.{js,wasm} ==="
-    em++ -std=c++17 -O3 -msimd128 -ffp-contract=off -fexceptions ${THREAD_FLAGS} ${EXTRA_DEFINES} \
+    em++ -std=c++17 -O3 -msimd128 -ffp-contract=off -fexceptions -fno-rtti ${THREAD_FLAGS} ${EXTRA_DEFINES} \
         -I/work/native/src \
         -I"${NCNN_INST}/include/ncnn" \
         -I"${JPEG_INST}/include" \
