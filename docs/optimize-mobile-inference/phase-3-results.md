@@ -22,7 +22,24 @@
 
 ---
 
-## 2. Adopted vs Rejected Optimizations (Tested One-by-One in Isolation)
+## 2. Per-Image Verification Metrics (MT 4T, `pinned-002-fp16`)
+
+| Fixture | Format / Resolution | Reference Score | Wasm Score | Δ Correctness | Latency (ms) | Wasm Heap (MiB) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `sample-converted.jpg` | JPEG `3024×4032` | `0.581000` | `0.581987` | `0.000987` | 615.4 (warm) / 821.0 (cold) | 151.6 |
+| `low-0.078` (`a86019f9…img`) | JPEG `4032×3024` | `0.077584` | `0.078577` | `0.000993` | 636.3 | 151.6 |
+| `mid-0.369` (`82a9383a…img`) | JPEG `4032×3024` | `0.369494` | `0.368381` | `0.001113` | 620.6 | 151.6 |
+| `mid-0.539` (`11d607f1…img`) | JPEG `4032×3024` | `0.538913` | `0.538690` | `0.000223` | 628.7 | 151.6 |
+| `high-0.729` (`87085cc2…img`) | JPEG `4032×3024` | `0.729494` | `0.729900` | `0.000405` | 623.6 | 151.6 |
+| `high-0.948` (`9d0ea88d…img`) | JPEG `4032×3024` | `0.947985` | `0.947890` | `0.000095` | 637.2 | 151.6 |
+| `no-water` (`69e881f7…jpg`) | JPEG `4032×3024` | `no_water` | `no_water` | 100% match | 568.8 | 151.6 |
+| `IMG_7792.HEIC` (full decoded RGBA) | HEIC→RGBA `3024×4032` | `0.572122` | `0.572998` | `0.000876` | 503.8 (excl. HEIC decode) | 178.1 |
+| `IMG_7792.HEIC` (capped RGBA) | HEIC→RGBA `640×853` | `0.572122` | `0.580242` | `0.008120` | 438.0 (excl. HEIC decode) | 116.8 |
+| Synthetic live camera | RGBA `720×1280` | `no_water` | `no_water` | 100% match | 362.4 | 116.7 |
+
+---
+
+## 3. Adopted vs Rejected Optimizations (Tested One-by-One in Isolation)
 
 | Optimization | Outcome | Impact |
 | --- | --- | --- |
@@ -38,7 +55,7 @@
 
 ---
 
-## 3. Acceptance Criteria Status
+## 4. Acceptance Criteria Status
 - **Automated parity suite (`|Δscore| ≤ 0.01`, 100% `no_water`, 0 B growth iter 1→10):** **PASS** (`0.001113` max drift across 7 fixtures, `0 B` heap growth).
 - **Wasm heap target (`≤ 110–130 MiB`):** **PASS** (**116.7 MiB** MT 4T, **123.4 MiB** ST 1T; both models remain resident).
 - **Model download payload (~50% drop):** **PASS** (**30.8 MB → 14.9 MB**, −51.6%).
@@ -46,7 +63,7 @@
 
 ---
 
-## 4. Pinned Artifact Checksums (`pinned-002-fp16` & Wasm Bundles)
+## 5. Pinned Artifact Checksums (`pinned-002-fp16` & Wasm Bundles)
 
 | Artifact | Size | SHA-256 |
 | --- | --- | --- |
