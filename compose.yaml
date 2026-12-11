@@ -31,7 +31,7 @@ services:
       MOBILE_NCNN_REG_BIN: /ncnn-models/regressor_fast_v2.2.ncnn.bin
     volumes:
       - ./.private/photos:/private
-      - ${MOBILE_NCNN_DIR:-./.private/native-conversion/pinned-001}:/ncnn-models:ro
+      - ${MOBILE_NCNN_DIR:-./.private/native-conversion/pinned-002-fp16}:/ncnn-models:ro
     depends_on:
       db:
         condition: service_healthy

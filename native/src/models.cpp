@@ -1,10 +1,31 @@
 #include "models.h"
 #include "mask_layers.h"
 #include "latency_profile.h"
+#include <datareader.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 namespace swimmable {
+namespace {
+class BufferDataReader final : public ncnn::DataReader {
+public:
+    BufferDataReader(const uint8_t* data, size_t size) : data_(data), size_(size), pos_(0) {}
+    size_t read(void* buf, size_t size) const override {
+        const size_t avail = pos_ < size_ ? size_ - pos_ : 0;
+        const size_t n = std::min(size, avail);
+        if (n > 0) {
+            std::memcpy(buf, data_ + pos_, n);
+            pos_ += n;
+        }
+        return n;
+    }
+private:
+    const uint8_t* data_;
+    size_t size_;
+    mutable size_t pos_;
+};
+}  // namespace
 void Models::configure(ncnn::Net& net, const ModelOptions& options) {
     net.opt.num_threads = std::max(1, options.num_threads);
     net.opt.blob_allocator = options.blob_allocator;
@@ -47,6 +68,28 @@ Models::Models(std::string seg_param, std::vector<uint8_t> seg_bin,
     };
     load_mem(segmenter_, seg_param, seg_bin_);
     load_mem(regressor_, reg_param, reg_bin_);
+}
+Models::Models(const char* seg_param, size_t seg_param_len,
+               const uint8_t* seg_bin, size_t seg_bin_len,
+               const char* reg_param, size_t reg_param_len,
+               const uint8_t* reg_bin, size_t reg_bin_len,
+               const ModelOptions& options)
+    : num_threads_(std::max(1, options.num_threads)) {
+    if (!seg_param || seg_param_len == 0 || !seg_bin || seg_bin_len == 0 ||
+        !reg_param || reg_param_len == 0 || !reg_bin || reg_bin_len == 0)
+        throw std::invalid_argument("empty_model_buffer");
+    auto load_stream = [&](ncnn::Net& net, const char* param, size_t param_len,
+                           const uint8_t* bin, size_t bin_len) {
+        configure(net, options);
+        std::string param_str(param, param_len);
+        if (net.load_param_mem(param_str.c_str()) != 0)
+            throw std::runtime_error("model_param_load_failed");
+        BufferDataReader dr(bin, bin_len);
+        if (net.load_model(dr) != 0)
+            throw std::runtime_error("model_weights_load_failed");
+    };
+    load_stream(segmenter_, seg_param, seg_param_len, seg_bin, seg_bin_len);
+    load_stream(regressor_, reg_param, reg_param_len, reg_bin, reg_bin_len);
 }
  ncnn::Mat Models::run(ncnn::Net& net,const ncnn::Mat& input,int size) {
     if(input.w!=size || input.h!=size || input.c!=3 || input.elemsize!=4 || input.elempack!=1)

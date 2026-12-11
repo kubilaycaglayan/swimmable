@@ -118,9 +118,10 @@ build_variant() {
         -sEXPORT_ES6=1 \
         -sENVIRONMENT=worker,node \
         -sALLOW_MEMORY_GROWTH=1 \
-        -sINITIAL_MEMORY=67108864 \
+        -sINITIAL_MEMORY=33554432 \
         -sMAXIMUM_MEMORY=536870912 \
-        -sSTACK_SIZE=2097152 \
+        -sMEMORY_GROWTH_LINEAR_STEP=8388608 \
+        -sSTACK_SIZE=524288 \
         -sNO_EXIT_RUNTIME=1 \
         -sEXPORTED_FUNCTIONS="[\"_malloc\",\"_free\",\"_swm_init\",\"_swm_predict_jpeg\",\"_swm_predict_rgba\",\"_swm_reset_allocators\",\"_swm_clear_diagnostics\",\"_swm_get_memory_stats\",\"_swm_dispose\",\"_swm_result_ptr\",\"_swm_result_len\",\"_swm_error_ptr\",\"_swm_diag_mask448_ptr\",\"_swm_diag_mask448_len\",\"_swm_diag_mask224_ptr\",\"_swm_diag_mask224_len\",\"_swm_diag_jpeg_ptr\",\"_swm_diag_jpeg_len\"]" \
         -sEXPORTED_RUNTIME_METHODS="[\"HEAPU8\",\"UTF8ToString\"]" \

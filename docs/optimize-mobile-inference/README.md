@@ -41,8 +41,8 @@ Lock the agenda items in Section 4 (target RAM/FPS budgets, COOP/COEP strategy, 
 2. Remove `onnxruntime-web` dependency (~28 MB `.wasm` + 135 KB JS chunk) and legacy `memoryTest` UI controls from the active frontend bundle.
 3. Keep `/admin` clean with only the active `ncnn` pipeline and lightweight telemetry.
 
-### Phase 3 — RAM Reduction (Universal Mobile Readiness) ([phase-3-ram-plan.md](phase-3-ram-plan.md))
-Target: **≤ 180 MiB total WebContent RAM** (Wasm heap **≤ 110–130 MiB**, down from 289–331 MiB) so **3 GB older phones** run safely.
+### Phase 3 — RAM Reduction (Universal Mobile Readiness) ([phase-3-ram-plan.md](phase-3-ram-plan.md) | [phase-3-research-log.md](phase-3-research-log.md) | [phase-3-results.md](phase-3-results.md))
+Target: **≤ 180 MiB total WebContent RAM** (Wasm heap **≤ 110–130 MiB**, down from 289–331 MiB) so **3 GB older phones** run safely. Local verification complete (**116.7 MiB** MT 4T / **123.4 MiB** ST 1T Wasm heap, **14.9 MB** FP16 payload, `max ΔScore = 0.001113`); awaiting deploy & iPhone Safari Web Inspector verification.
 1. **Profile peak Wasm allocations** inside `segformer-b0` + `ncnn` pools + image buffers (find why Capture 1 jumps +200 MiB over ready heap).
 2. **FP16 model weights (`ncnn` FP16 storage):** Halve weight size (~31 MB → ~15.5 MB download & RAM) and verify score drift ≤ 0.01.
 3. **Avoid full-res RGBA + RGB duplication:** Capture live camera at a bounded resolution (e.g., 448–640 px short edge instead of 720×1280 RGBA → RGB copy) and reuse pre-allocated scratch buffers in Wasm.

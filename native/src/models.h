@@ -18,6 +18,11 @@ public:
     Models(std::string seg_param, std::vector<uint8_t> seg_bin,
            std::string reg_param, std::vector<uint8_t> reg_bin,
            const ModelOptions& options = {});
+    Models(const char* seg_param, size_t seg_param_len,
+           const uint8_t* seg_bin, size_t seg_bin_len,
+           const char* reg_param, size_t reg_param_len,
+           const uint8_t* reg_bin, size_t reg_bin_len,
+           const ModelOptions& options = {});
     std::vector<uint8_t> segment(const ncnn::Mat& input);
     float regress(const ncnn::Mat& input);
     void warm();

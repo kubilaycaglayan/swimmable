@@ -189,10 +189,10 @@ MOBILE_MODELS = {
 }
 
 MOBILE_NCNN_MODELS = {
-    "segmenter_param": ("segformer_b0_step1_448.ncnn.param", "MOBILE_NCNN_SEG_PARAM", "81ccebe5e71317a60101add8965759da6f8107169e75858f07e9944cf3c23344"),
-    "segmenter_bin": ("segformer_b0_step1_448.ncnn.bin", "MOBILE_NCNN_SEG_BIN", "2afb0a2fb6260fc153c26032c07a5341f8f895382b33f0abbdce2f21ac139011"),
-    "regressor_param": ("regressor_fast_v2.2.ncnn.param", "MOBILE_NCNN_REG_PARAM", "e215c7e31b5405d216be218bbde5faf989fc8d39af167aa080eb958ba9a4f871"),
-    "regressor_bin": ("regressor_fast_v2.2.ncnn.bin", "MOBILE_NCNN_REG_BIN", "75f42fe285449d4cd6acff1bf2ea3ce579bd00716699ceb79066b627fd680516"),
+    "segmenter_param": ("segformer_b0_step1_448.ncnn.param", "MOBILE_NCNN_SEG_PARAM", "183923ad207fd8cf9a2969239889e6cc2be4c883ef0363c85122291859e7c68c"),
+    "segmenter_bin": ("segformer_b0_step1_448.ncnn.bin", "MOBILE_NCNN_SEG_BIN", "f8516c0f87f7bea0db69206ac2687ca6dd20c71a3aa0ac1e7a43a6988fc3565a"),
+    "regressor_param": ("regressor_fast_v2.2.ncnn.param", "MOBILE_NCNN_REG_PARAM", "e7b3985dafaf5672173486ea0645ab179d57fe3f06d260837aa3e0806a4410c3"),
+    "regressor_bin": ("regressor_fast_v2.2.ncnn.bin", "MOBILE_NCNN_REG_BIN", "61fad07b19d648acfc8278c2b9d02ad68ebb5b6ab9f7313ae1d1fa768d659a8b"),
 }
 
 

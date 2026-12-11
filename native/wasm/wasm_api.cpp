@@ -5,15 +5,18 @@
 #include "resize_lean.h"
 
 #include <allocator.h>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifdef __EMSCRIPTEN__
@@ -82,13 +85,78 @@ constexpr bool kSimdEnabled = true;
 constexpr bool kSimdEnabled = false;
 #endif
 
+class TrackingAllocator final : public ncnn::Allocator {
+public:
+    explicit TrackingAllocator(ncnn::Allocator* inner = nullptr) : inner_(inner) {}
+
+    void set_inner(ncnn::Allocator* inner) { inner_ = inner; }
+
+    void* fastMalloc(size_t size) override {
+        void* ptr = inner_ ? inner_->fastMalloc(size) : ncnn::fastMalloc(size);
+        if (!ptr) return nullptr;
+#ifdef SWM_MULTITHREADED
+        std::lock_guard<std::mutex> lock(mu_);
+#endif
+        sizes_[ptr] = size;
+        live_bytes_ += size;
+        if (live_bytes_ > peak_live_bytes_) peak_live_bytes_ = live_bytes_;
+        if (size > max_single_bytes_) max_single_bytes_ = size;
+        ++alloc_count_;
+        return ptr;
+    }
+
+    void fastFree(void* ptr) override {
+        if (!ptr) return;
+        {
+#ifdef SWM_MULTITHREADED
+            std::lock_guard<std::mutex> lock(mu_);
+#endif
+            auto it = sizes_.find(ptr);
+            if (it != sizes_.end()) {
+                live_bytes_ -= it->second;
+                sizes_.erase(it);
+            }
+        }
+        if (inner_) inner_->fastFree(ptr);
+        else ncnn::fastFree(ptr);
+    }
+
+    void reset_phase_peak() {
+#ifdef SWM_MULTITHREADED
+        std::lock_guard<std::mutex> lock(mu_);
+#endif
+        peak_live_bytes_ = live_bytes_;
+        max_single_bytes_ = 0;
+        alloc_count_ = 0;
+    }
+
+    size_t peak_live_bytes() const { return peak_live_bytes_; }
+    size_t live_bytes() const { return live_bytes_; }
+    size_t max_single_bytes() const { return max_single_bytes_; }
+    uint64_t alloc_count() const { return alloc_count_; }
+
+private:
+    ncnn::Allocator* inner_;
+#ifdef SWM_MULTITHREADED
+    mutable std::mutex mu_;
+#endif
+    std::unordered_map<void*, size_t> sizes_;
+    size_t live_bytes_ = 0;
+    size_t peak_live_bytes_ = 0;
+    size_t max_single_bytes_ = 0;
+    uint64_t alloc_count_ = 0;
+};
+
 struct EngineState {
-    std::unique_ptr<PoolAllocatorType> blob_allocator;
-    std::unique_ptr<PoolAllocatorType> workspace_allocator;
+    std::unique_ptr<PoolAllocatorType> shared_allocator;
+    std::unique_ptr<TrackingAllocator> blob_tracker;
+    std::unique_ptr<TrackingAllocator> workspace_tracker;
     std::unique_ptr<swimmable::Models> models;
     int num_threads = 1;
     bool use_fp16 = false;
     uint64_t allocator_clear_count = 0;
+    size_t init_peak_blob_bytes = 0;
+    size_t init_peak_ws_bytes = 0;
 
     std::string last_result_json;
     std::string last_memory_json;
@@ -108,8 +176,7 @@ struct EngineState {
     }
 
     void clear_allocators() {
-        if (blob_allocator) blob_allocator->clear();
-        if (workspace_allocator) workspace_allocator->clear();
+        if (shared_allocator) shared_allocator->clear();
         ++allocator_clear_count;
     }
 };
@@ -143,11 +210,22 @@ int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnost
     seg_resize_ms = elapsed_ms(t0, t1);
 
     // 2. Segmentation inference
+    if (g_state.blob_tracker) g_state.blob_tracker->reset_phase_peak();
+    if (g_state.workspace_tracker) g_state.workspace_tracker->reset_phase_peak();
     std::vector<uint8_t> mask448 = g_state.models->segment(seg_input);
     seg_input.release();
+    g_state.clear_allocators();
     auto t2 = Clock::now();
     seg_extract_ms = elapsed_ms(t1, t2);
     const size_t heap_after_segment = current_wasm_heap_bytes();
+    const size_t seg_blob_peak = g_state.blob_tracker ? g_state.blob_tracker->peak_live_bytes() : 0;
+    const size_t seg_ws_peak = g_state.workspace_tracker ? g_state.workspace_tracker->peak_live_bytes() : 0;
+    const size_t seg_max_alloc = std::max(
+        g_state.blob_tracker ? g_state.blob_tracker->max_single_bytes() : 0,
+        g_state.workspace_tracker ? g_state.workspace_tracker->max_single_bytes() : 0);
+    const uint64_t seg_alloc_count =
+        (g_state.blob_tracker ? g_state.blob_tracker->alloc_count() : 0) +
+        (g_state.workspace_tracker ? g_state.workspace_tracker->alloc_count() : 0);
 
     // 3. Selector mask 448 -> 224
     std::vector<uint8_t> mask224 = swimmable::selector_mask_lean(mask448.data());
@@ -203,6 +281,10 @@ int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnost
             << "\"heap_after_cleanup_bytes\":" << heap_after_cleanup << ","
             << "\"malloc_used_bytes\":" << mstats.used << ","
             << "\"malloc_free_bytes\":" << mstats.free_bytes << ","
+            << "\"seg_blob_peak_bytes\":" << seg_blob_peak << ","
+            << "\"seg_ws_peak_bytes\":" << seg_ws_peak << ","
+            << "\"seg_max_alloc_bytes\":" << seg_max_alloc << ","
+            << "\"seg_alloc_count\":" << seg_alloc_count << ","
             << "\"allocator_cleared\":true}"
             << "}";
         g_state.last_result_json = oss.str();
@@ -265,11 +347,15 @@ int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnost
     jpeg_roundtrip_ms = elapsed_ms(t5, t6);
 
     // 7. Regression inference
+    if (g_state.blob_tracker) g_state.blob_tracker->reset_phase_peak();
+    if (g_state.workspace_tracker) g_state.workspace_tracker->reset_phase_peak();
     const float score = g_state.models->regress(reg_input);
     reg_input.release();
     auto t7 = Clock::now();
     reg_extract_ms = elapsed_ms(t6, t7);
     const size_t heap_after_regress = current_wasm_heap_bytes();
+    const size_t reg_blob_peak = g_state.blob_tracker ? g_state.blob_tracker->peak_live_bytes() : 0;
+    const size_t reg_ws_peak = g_state.workspace_tracker ? g_state.workspace_tracker->peak_live_bytes() : 0;
 
     // 8. Clear ncnn allocator pools explicitly after every capture
     g_state.clear_allocators();
@@ -307,6 +393,12 @@ int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnost
         << "\"heap_after_cleanup_bytes\":" << heap_after_cleanup << ","
         << "\"malloc_used_bytes\":" << mstats.used << ","
         << "\"malloc_free_bytes\":" << mstats.free_bytes << ","
+        << "\"seg_blob_peak_bytes\":" << seg_blob_peak << ","
+        << "\"seg_ws_peak_bytes\":" << seg_ws_peak << ","
+        << "\"seg_max_alloc_bytes\":" << seg_max_alloc << ","
+        << "\"seg_alloc_count\":" << seg_alloc_count << ","
+        << "\"reg_blob_peak_bytes\":" << reg_blob_peak << ","
+        << "\"reg_ws_peak_bytes\":" << reg_ws_peak << ","
         << "\"allocator_cleared\":true}"
         << "}";
     g_state.last_result_json = oss.str();
@@ -325,27 +417,27 @@ SWM_EXPORT int swm_init(const char* seg_param, int seg_param_len,
         g_state.models.reset();
         g_state.clear_diagnostics();
 
-        g_state.blob_allocator = std::make_unique<PoolAllocatorType>();
-        g_state.workspace_allocator = std::make_unique<PoolAllocatorType>();
-        g_state.blob_allocator->set_size_compare_ratio(0.f);
-        g_state.workspace_allocator->set_size_compare_ratio(0.f);
+        g_state.shared_allocator.reset();
+        g_state.blob_tracker = std::make_unique<TrackingAllocator>(nullptr);
+        g_state.workspace_tracker = std::make_unique<TrackingAllocator>(nullptr);
 
         const int clamped_threads = kMultithreaded ? std::clamp(num_threads, 1, 4) : 1;
         swimmable::ModelOptions opts;
         opts.num_threads = clamped_threads;
-        opts.blob_allocator = g_state.blob_allocator.get();
-        opts.workspace_allocator = g_state.workspace_allocator.get();
+        opts.blob_allocator = g_state.blob_tracker.get();
+        opts.workspace_allocator = g_state.workspace_tracker.get();
         opts.use_fp16_packed = (use_fp16 != 0);
         opts.use_fp16_storage = (use_fp16 != 0);
         opts.use_fp16_arithmetic = (use_fp16 != 0);
 
-        std::string sp(seg_param, static_cast<size_t>(seg_param_len));
-        std::vector<uint8_t> sb(seg_bin, seg_bin + static_cast<size_t>(seg_bin_len));
-        std::string rp(reg_param, static_cast<size_t>(reg_param_len));
-        std::vector<uint8_t> rb(reg_bin, reg_bin + static_cast<size_t>(reg_bin_len));
-
         g_state.models = std::make_unique<swimmable::Models>(
-            std::move(sp), std::move(sb), std::move(rp), std::move(rb), opts);
+            seg_param, static_cast<size_t>(seg_param_len),
+            seg_bin, static_cast<size_t>(seg_bin_len),
+            reg_param, static_cast<size_t>(reg_param_len),
+            reg_bin, static_cast<size_t>(reg_bin_len),
+            opts);
+        g_state.init_peak_blob_bytes = g_state.blob_tracker->peak_live_bytes();
+        g_state.init_peak_ws_bytes = g_state.workspace_tracker->peak_live_bytes();
         g_state.num_threads = clamped_threads;
         g_state.use_fp16 = (use_fp16 != 0);
         g_state.clear_allocators();
@@ -431,7 +523,9 @@ SWM_EXPORT const char* swm_get_memory_stats() {
         << "\"multithreaded\":" << (kMultithreaded ? "true" : "false") << ","
         << "\"simd_enabled\":" << (kSimdEnabled ? "true" : "false") << ","
         << "\"num_threads\":" << g_state.num_threads << ","
-        << "\"use_fp16\":" << (g_state.use_fp16 ? "true" : "false")
+        << "\"use_fp16\":" << (g_state.use_fp16 ? "true" : "false") << ","
+        << "\"init_peak_blob_bytes\":" << g_state.init_peak_blob_bytes << ","
+        << "\"init_peak_ws_bytes\":" << g_state.init_peak_ws_bytes
         << "}";
     g_state.last_memory_json = oss.str();
     return g_state.last_memory_json.c_str();
@@ -441,8 +535,9 @@ SWM_EXPORT void swm_dispose() {
     g_state.models.reset();
     g_state.clear_diagnostics();
     g_state.clear_allocators();
-    g_state.blob_allocator.reset();
-    g_state.workspace_allocator.reset();
+    g_state.blob_tracker.reset();
+    g_state.workspace_tracker.reset();
+    g_state.shared_allocator.reset();
     g_state.last_result_json.clear();
     g_state.last_memory_json.clear();
     g_state.last_error.clear();
