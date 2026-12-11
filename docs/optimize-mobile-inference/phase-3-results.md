@@ -9,17 +9,17 @@
 | Metric | Baseline ST (1T) | Final Phase 3 + Fox ST (1T) | Delta ST | Baseline MT (4T) | Final Phase 3 + Fox MT (4T) | Delta MT |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Model Download Payload** | 30.8 MB | **14.4 MB** | **−53.2%** | 30.8 MB | **14.4 MB** | **−53.2%** |
-| **Ready Wasm Heap (`malloc` used)** | 92.2 (59.2) MiB | **42.0 (23.8) MiB** | **−54.4%** | 132.8 (81.3) MiB | **46.0 (26.6) MiB** | **−65.4%** |
-| **Live Camera (`720×1280` RGBA) Heap** | 288.7 MiB | **63.4 MiB** | **−78.0%** | 330.5 MiB | **66.2 MiB** | **−80.0%** |
-| **HEIC Full (`3024×4032` RGBA) Heap** | 428.8 MiB | **97.9 MiB** | **−77.2%** | 402.9 MiB | **100.8 MiB** | **−75.0%** |
-| **HEIC Capped (`640×853` RGBA) Heap** | 284.0 MiB | **59.6 MiB** | **−79.0%** | 330.5 MiB | **62.3 MiB** | **−81.1%** |
-| **12 MP JPEG (`sample` / `13-img` max) Heap** | 375.7 MiB | **86.3 / 92.7 MiB** | **−77.0% / −75.3%** | 396.6 MiB | **89.1 / 95.4 MiB** | **−77.5% / −75.9%** |
-| **SegFormer Peak Blob / Workspace** | 98.8 / 49.0 MiB | **16.4 / 9.5 MiB** | **−83.4% / −80.6%** | 98.8 / 49.0 MiB | **16.4 / 9.5 MiB** | **−83.4% / −80.6%** |
+| **Ready Wasm Heap (`malloc` used)** | 92.2 (59.2) MiB | **42.0 (23.8) MiB** | **−54.4%** | 132.8 (81.3) MiB | **46.0 (26.5) MiB** | **−65.4%** |
+| **Live Camera (`720×1280` RGBA) Heap** | 288.7 MiB | **50.4 MiB** | **−82.5%** | 330.5 MiB | **53.3 MiB** | **−83.9%** |
+| **HEIC Full (`3024×4032` RGBA) Heap** | 428.8 MiB | **94.9 MiB** | **−77.9%** | 402.9 MiB | **97.8 MiB** | **−75.7%** |
+| **HEIC Capped (`640×853` RGBA) Heap** | 284.0 MiB | **50.4 MiB** | **−82.3%** | 330.5 MiB | **53.3 MiB** | **−83.9%** |
+| **12 MP JPEG (`sample` / `13-img` max) Heap** | 375.7 MiB | **85.3 / 85.4 MiB** | **−77.3% / −77.3%** | 396.6 MiB | **88.2 / 88.2 MiB** | **−77.8% / −77.8%** |
+| **SegFormer Peak Blob / Workspace** | 98.8 / 49.0 MiB | **16.2 / 9.5 MiB** | **−83.6% / −80.6%** | 98.8 / 49.0 MiB | **16.2 / 9.5 MiB** | **−83.6% / −80.6%** |
 | **Wasm Binary Size (`.wasm`)** | 3.8 MB | **2.5 MB** | **−34.2%** | 4.0 MB | **2.6 MB** | **−35.0%** |
-| **Live Camera (`720×1280` RGBA) Latency** | 889.2 ms | **479.9 ms** | **−46.0% (faster)** | 496.5 ms | **327.1 ms** | **−34.1% (faster)** |
-| **HEIC Full (`3024×4032` RGBA) Latency** | 1160.1 ms | **730–832 ms** | **−28–37% (faster)** | 789.8 ms | **488.6 ms** | **−38.1% (faster)** |
-| **HEIC Capped (`640×853` RGBA) Latency** | 1113.9 ms | **605.4 ms** | **−45.6% (faster)** | 660.1 ms | **400.6 ms** | **−39.3% (faster)** |
-| **13-JPEG Avg Wall Latency / CPU Time** | 1161.8 ms *(sample)* | **774.2 ms / 782 ms CPU** | **−33.4% (faster)** | 748.9 ms *(sample)* | **583.3 ms / 992 ms CPU** | **−22.1% (faster)** |
+| **Live Camera (`720×1280` RGBA) Latency** | 889.2 ms | **456.7 ms** | **−48.6% (faster)** | 496.5 ms | **313.8 ms** | **−36.8% (faster)** |
+| **HEIC Full (`3024×4032` RGBA) Latency** | 1160.1 ms | **710.5 ms** | **−38.8% (faster)** | 789.8 ms | **486.4 ms** | **−38.4% (faster)** |
+| **HEIC Capped (`640×853` RGBA) Latency** | 1113.9 ms | **596.5 ms** | **−46.4% (faster)** | 660.1 ms | **406.3 ms** | **−38.4% (faster)** |
+| **13-JPEG Avg Wall Latency / CPU Time** | 1161.8 ms *(sample)* | **786.5 ms / 795 ms CPU** | **−32.3% (faster)** | 748.9 ms *(sample)* | **580.1 ms / 957 ms CPU** | **−22.5% (faster)** |
 | **Heap Growth (Iter 1 → 10)** | 0 B | **0 B** | Flat | 0 B | **0 B** | Flat |
 | **Max Score Drift (13 JPEGs + HEIC Full)** | 0.000004 | **0.003513** | Pass (`≤ 0.01`) | 0.000004 | **0.003513** | Pass (`≤ 0.01`) |
 | **`no_water` Agreement** | 100% | **100%** | Pass | 100% | **100%** | Pass |
@@ -70,11 +70,11 @@
 
 | Artifact | Size | SHA-256 |
 | --- | --- | --- |
-| `segformer_b0_step1_448.ncnn.param` | 16 KB | `fadb9ba59ac0ac6962fe58189664e602024fbb947891bd4bfdd8fda71f340d41` |
+| `segformer_b0_step1_448.ncnn.param` | 13 KB | `79898ce4736452725d2215f7c8fe62807e9ac943ccd29879eddb3ca1feef9b4e` |
 | `segformer_b0_step1_448.ncnn.bin` | 6.7 MB | `0a00a08b8888f889947a1707fa1ebeaf520132a850b8ebc7a448f764683ca54e` |
 | `regressor_fast_v2.2.ncnn.param` | 16 KB | `6693ef2cb5ebcb157860ac15cf7970996e29c2412165d48ee09f6dc3f7f4fcd5` |
 | `regressor_fast_v2.2.ncnn.bin` | 7.7 MB | `61fad07b19d648acfc8278c2b9d02ad68ebb5b6ab9f7313ae1d1fa768d659a8b` |
-| `ncnn-worker-st.js` | 25 KB | `84d7dce8d11870b3ab2a731a96cd17972aa37716571eaab493b29bc536997ed0` |
-| `ncnn-worker-st.wasm` | 2.5 MB | `e451b5aba4912a7a048ab5e6bdc137a2fdb763913322da799d23609f43e2c651` |
-| `ncnn-worker-mt.js` | 40 KB | `af482491065e124956bec17bd3ccad304de69fd09ca50988053a496355bb20c1` |
-| `ncnn-worker-mt.wasm` | 2.6 MB | `6544b5c2907eba9c3132953a1989fa01d2703645cf112acdf2c56c4303de2bf2` |
+| `ncnn-worker-st.js` | 25 KB | `b48b630a120dff4f8e66b37479cf842e6f4973ebe2e460718ab4af4d1560c70f` |
+| `ncnn-worker-st.wasm` | 2.5 MB | `55053011a3b18ae675e7a4ac54030dcecda55c90649efd771e3cb0cc75e26f92` |
+| `ncnn-worker-mt.js` | 40 KB | `f231de7091cde6bc05a29965702fde0b049045505bf019fa6e83e2e9a05894b4` |
+| `ncnn-worker-mt.wasm` | 2.6 MB | `e4e941541ad757523c69f29dcb1aca88b248298b23a6efde2e8459929d60cb17` |

@@ -377,3 +377,122 @@ private:
     std::vector<float> w_f3_t_;
 };
 DEFINE_LAYER_CREATOR(FusedTiledDecodeHead)
+
+// In-place HWC 3x3 pad-1 depthwise conv + GELU directly on [C, H*W] Gemm output.
+// Eliminates Permute -> Reshape -> ConvDW -> Reshape -> Permute -> GELU (saves 6.125 MiB peak + 4x transpose copies).
+class ConvDW3x3GELU_HWC : public ncnn::Layer {
+public:
+    ConvDW3x3GELU_HWC() { one_blob_only = true; support_inplace = true; support_packing = false; }
+    int load_param(const ncnn::ParamDict& pd) override {
+        channels_ = pd.get(0, 128);
+        side_ = pd.get(1, 112);
+        return 0;
+    }
+    int load_model(const ncnn::ModelBin& mb) override {
+        ncnn::Mat w = mb.load(channels_ * 9, 0);
+        bias_ = mb.load(channels_, 1);
+        if (w.empty() || bias_.empty()) return -100;
+        // Transpose w[C, 9] -> w_t[9, C] for contiguous SIMD accumulation over channels
+        w_t_.resize(size_t(9) * size_t(channels_));
+        const float* wp = w;
+        for (int c = 0; c < channels_; ++c) {
+            for (int k = 0; k < 9; ++k) {
+                w_t_[size_t(k) * size_t(channels_) + size_t(c)] = wp[size_t(c) * 9 + size_t(k)];
+            }
+        }
+        return 0;
+    }
+    int forward_inplace(ncnn::Mat& blob, const ncnn::Option& opt) const override {
+        const int C = channels_;
+        const int S = side_;
+        if (blob.dims != 2 || blob.w != C || blob.h != S * S || blob.elempack != 1) return -1;
+
+        const int nT = std::max(1, std::min(opt.num_threads, S));
+        const int row_stride = S * C;
+        const float* wt = w_t_.data();
+        const float* bp = bias_;
+
+        // Pre-save top/bottom halo rows for each thread band so threads can write strictly in-place.
+        std::vector<int> y_start(nT), y_end(nT);
+        for (int t = 0; t < nT; ++t) {
+            y_start[t] = (t * S) / nT;
+            y_end[t] = ((t + 1) * S) / nT;
+        }
+        std::vector<std::vector<float>> top_halos(nT), bot_halos(nT);
+        for (int t = 0; t < nT; ++t) {
+            if (y_start[t] > 0) {
+                const int hy = y_start[t] - 1;
+                top_halos[t].resize(row_stride);
+                for (int x = 0; x < S; ++x)
+                    std::memcpy(top_halos[t].data() + size_t(x) * C, blob.row(hy * S + x), size_t(C) * sizeof(float));
+            }
+            if (y_end[t] < S) {
+                const int hy = y_end[t];
+                bot_halos[t].resize(row_stride);
+                for (int x = 0; x < S; ++x)
+                    std::memcpy(bot_halos[t].data() + size_t(x) * C, blob.row(hy * S + x), size_t(C) * sizeof(float));
+            }
+        }
+
+        #pragma omp parallel for num_threads(nT)
+        for (int t = 0; t < nT; ++t) {
+            const int ys = y_start[t], ye = y_end[t];
+            std::vector<float> prev_row(row_stride);
+            std::vector<float> curr_row(row_stride);
+            std::vector<float> next_row(row_stride);
+
+            auto load_row = [&](int y, float* dst) {
+                for (int x = 0; x < S; ++x)
+                    std::memcpy(dst + size_t(x) * C, blob.row(y * S + x), size_t(C) * sizeof(float));
+            };
+
+            if (ys > 0) std::memcpy(prev_row.data(), top_halos[t].data(), size_t(row_stride) * sizeof(float));
+            load_row(ys, curr_row.data());
+
+            for (int y = ys; y < ye; ++y) {
+                const bool has_top = (y > 0);
+                const bool has_bot = (y + 1 < S);
+                if (has_bot) {
+                    if (y + 1 == ye) std::memcpy(next_row.data(), bot_halos[t].data(), size_t(row_stride) * sizeof(float));
+                    else load_row(y + 1, next_row.data());
+                }
+
+                for (int x = 0; x < S; ++x) {
+                    float* out = blob.row(y * S + x);
+                    for (int c = 0; c < C; ++c) out[c] = bp[c];
+
+                    const float* rows[3] = {
+                        has_top ? prev_row.data() : nullptr,
+                        curr_row.data(),
+                        has_bot ? next_row.data() : nullptr,
+                    };
+                    for (int ky = 0; ky < 3; ++ky) {
+                        const float* r = rows[ky];
+                        if (!r) continue;
+                        for (int kx = 0; kx < 3; ++kx) {
+                            const int ix = x + kx - 1;
+                            if (ix < 0 || ix >= S) continue;
+                            const float* src = r + size_t(ix) * C;
+                            const float* wk = wt + size_t(ky * 3 + kx) * C;
+                            for (int c = 0; c < C; ++c) out[c] += src[c] * wk[c];
+                        }
+                    }
+                    // Exact GELU
+                    for (int c = 0; c < C; ++c) {
+                        const float v = out[c];
+                        out[c] = 0.5f * v * std::erfc(-0.70710678f * v);
+                    }
+                }
+                prev_row.swap(curr_row);
+                if (has_bot) curr_row.swap(next_row);
+            }
+        }
+        return 0;
+    }
+private:
+    int channels_ = 128;
+    int side_ = 112;
+    ncnn::Mat bias_;
+    std::vector<float> w_t_;
+};
+DEFINE_LAYER_CREATOR(ConvDW3x3GELU_HWC)

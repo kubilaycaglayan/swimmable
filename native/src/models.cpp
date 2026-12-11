@@ -42,6 +42,7 @@ void Models::configure(ncnn::Net& net, const ModelOptions& options) {
     net.register_custom_layer("InterpAdd", InterpAdd_layer_creator);
     net.register_custom_layer("ReLUConv1x1Head", ReLUConv1x1Head_layer_creator);
     net.register_custom_layer("FusedTiledDecodeHead", FusedTiledDecodeHead_layer_creator);
+    net.register_custom_layer("ConvDW3x3GELU_HWC", ConvDW3x3GELU_HWC_layer_creator);
 }
 Models::Models(const std::string& directory, ncnn::Allocator* allocator) {
     ModelOptions options;
