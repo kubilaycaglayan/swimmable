@@ -1,6 +1,6 @@
 # Phase 3 Online Research & Experiment Log
 
-Log every online research query, discovered clue (GitHub issues, Emscripten docs, WebKit/Safari blogs, forums), hypothesis, and measured before/after result (RAM, peak, accumulation, latency, parity) here. Do not stop at a single clue.
+Log every online research query, discovered clue (GitHub issues, Emscripten docs, WebKit/Safari blogs, forums), hypothesis, and measured before/after result (RAM, peak, accumulation, latency, CPU, parity) here. **Rules:** do not stop at a single clue; test every relevant clue **one by one in isolation**; record exact results for all trials; **adopt every clue that improves RAM without regressing CPU, latency, stability, or parity (`|Δscore| ≤ 0.01`)**.
 
 ---
 

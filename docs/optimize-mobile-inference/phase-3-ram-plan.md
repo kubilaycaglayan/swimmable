@@ -29,7 +29,7 @@
 
 ## 3. Step-by-Step Optimization Ladder
 
-Measure `wasm_heap_bytes`, peak `malloc_used_bytes`, latency, CPU, and reference score parity after **every** step, and log every tried clue (wins and dead ends) in [phase-3-research-log.md](phase-3-research-log.md).
+Measure `wasm_heap_bytes`, peak `malloc_used_bytes`, latency, CPU, and reference score parity after **every** step. Test each discovered clue **one by one in isolation**, record its before/after metrics in [phase-3-research-log.md](phase-3-research-log.md), and **adopt every clue that improves RAM without hurting other resources** (CPU, latency, stability, or `|Δscore| ≤ 0.01`).
 
 | Step | Action | Expected RAM Impact |
 | --- | --- | --- |
