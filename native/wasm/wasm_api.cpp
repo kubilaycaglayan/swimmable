@@ -183,14 +183,16 @@ struct EngineState {
 
 EngineState g_state;
 
-int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnostics) {
+int run_pipeline(swimmable::Image source, const uint8_t* borrowed_rgba, int rgba_w, int rgba_h,
+                 double decode_ms, bool return_diagnostics) {
     if (!g_state.models) {
         g_state.last_error = "engine_not_initialized";
         return 1;
     }
     g_state.clear_diagnostics();
-    const int input_w = source.width;
-    const int input_h = source.height;
+    const bool is_rgba = (borrowed_rgba != nullptr);
+    const int input_w = is_rgba ? rgba_w : source.width;
+    const int input_h = is_rgba ? rgba_h : source.height;
     const size_t heap_before = current_wasm_heap_bytes();
     const auto t_total_start = Clock::now();
 
@@ -205,7 +207,26 @@ int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnost
 
     // 1. Segmentation resize + normalize
     auto t0 = Clock::now();
-    ncnn::Mat seg_input = swimmable::segmentation_tensor_lean(source);
+    ncnn::Mat seg_input;
+    if (is_rgba) {
+        static constexpr float kMean[3] = {0.485f * 255.f, 0.456f * 255.f, 0.406f * 255.f};
+        static constexpr float kNorm[3] = {1.f / (0.229f * 255.f), 1.f / (0.224f * 255.f), 1.f / (0.225f * 255.f)};
+        std::vector<uint8_t> resized_rgba(448 * 448 * 4);
+        const size_t src_stride = size_t(input_w) * 4;
+        const size_t dst_stride = 448 * 4;
+        if (std::max(input_w, input_h) > 448) {
+            swimmable::resize_area_u8(borrowed_rgba, input_w, input_h, src_stride,
+                                      resized_rgba.data(), 448, 448, dst_stride, 4);
+        } else {
+            swimmable::resize_linear_exact_u8(borrowed_rgba, input_w, input_h, src_stride,
+                                              resized_rgba.data(), 448, 448, dst_stride, 4);
+        }
+        seg_input = ncnn::Mat::from_pixels(resized_rgba.data(), ncnn::Mat::PIXEL_RGBA2RGB, 448, 448);
+        if (seg_input.empty()) throw std::bad_alloc();
+        seg_input.substract_mean_normalize(kMean, kNorm);
+    } else {
+        seg_input = swimmable::segmentation_tensor_lean(source);
+    }
     auto t1 = Clock::now();
     seg_resize_ms = elapsed_ms(t0, t1);
 
@@ -293,10 +314,10 @@ int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnost
 
     // 5. Crop Lanczos4 resize + mask apply
     const auto box = selected->box;
-    const int x0 = std::clamp(int(std::floor(double(box[0]) * source.width / 224.0)), 0, source.width);
-    const int x1 = std::max(x0 + 1, std::min(source.width, int(std::ceil(double(box[2]) * source.width / 224.0))));
-    const int y0 = std::clamp(int(std::floor(double(box[1]) * source.height / 224.0)), 0, source.height);
-    const int y1 = std::max(y0 + 1, std::min(source.height, int(std::ceil(double(box[3]) * source.height / 224.0))));
+    const int x0 = std::clamp(int(std::floor(double(box[0]) * input_w / 224.0)), 0, input_w);
+    const int x1 = std::max(x0 + 1, std::min(input_w, int(std::ceil(double(box[2]) * input_w / 224.0))));
+    const int y0 = std::clamp(int(std::floor(double(box[1]) * input_h / 224.0)), 0, input_h);
+    const int y1 = std::max(y0 + 1, std::min(input_h, int(std::ceil(double(box[3]) * input_h / 224.0))));
     const double scale = std::min(224.0 / (x1 - x0), 224.0 / (y1 - y0));
     const int w = std::clamp(int(std::nearbyint((x1 - x0) * scale)), 1, 224);
     const int h = std::clamp(int(std::nearbyint((y1 - y0) * scale)), 1, 224);
@@ -304,27 +325,47 @@ int run_pipeline(swimmable::Image source, double decode_ms, bool return_diagnost
     const int oy = (224 - h) / 2;
 
     swimmable::Image canvas{224, 224, swimmable::PixelBuffer(224 * 224 * 3, 0)};
-    const size_t src_stride = size_t(source.width) * 3;
-    const uint8_t* src_roi = source.pixels.data() + size_t(y0) * src_stride + size_t(x0) * 3;
     const size_t dst_stride = 224 * 3;
     uint8_t* dst_roi = canvas.pixels.data() + size_t(oy) * dst_stride + size_t(ox) * 3;
-    swimmable::resize_lanczos4_u8(src_roi, x1 - x0, y1 - y0, src_stride, dst_roi, w, h, dst_stride, 3);
-
-    // Release large source image immediately before mask/JPEG/regression.
-    source = swimmable::Image{};
 
     std::vector<uint8_t> resized_mask(size_t(w) * size_t(h));
     const uint8_t* mask_roi = mask224.data() + size_t(box[1]) * 224 + size_t(box[0]);
     swimmable::resize_nearest_exact_u8(mask_roi, box[2] - box[0], box[3] - box[1], 224,
                                        resized_mask.data(), w, h, size_t(w), 1);
-    for (int y = 0; y < h; ++y) {
-        uint8_t* row = dst_roi + size_t(y) * dst_stride;
-        const uint8_t* mrow = resized_mask.data() + size_t(y) * size_t(w);
-        for (int x = 0; x < w; ++x) {
-            if (!mrow[x]) {
-                row[size_t(x) * 3 + 0] = 0;
-                row[size_t(x) * 3 + 1] = 0;
-                row[size_t(x) * 3 + 2] = 0;
+
+    if (is_rgba) {
+        std::vector<uint8_t> rgba_roi_dst(size_t(w) * size_t(h) * 4);
+        const size_t src_stride = size_t(input_w) * 4;
+        const uint8_t* src_roi = borrowed_rgba + size_t(y0) * src_stride + size_t(x0) * 4;
+        swimmable::resize_lanczos4_u8(src_roi, x1 - x0, y1 - y0, src_stride,
+                                      rgba_roi_dst.data(), w, h, size_t(w) * 4, 4);
+        for (int y = 0; y < h; ++y) {
+            uint8_t* row = dst_roi + size_t(y) * dst_stride;
+            const uint8_t* srow = rgba_roi_dst.data() + size_t(y) * size_t(w) * 4;
+            const uint8_t* mrow = resized_mask.data() + size_t(y) * size_t(w);
+            for (int x = 0; x < w; ++x) {
+                if (mrow[x]) {
+                    row[size_t(x) * 3 + 0] = srow[size_t(x) * 4 + 0];
+                    row[size_t(x) * 3 + 1] = srow[size_t(x) * 4 + 1];
+                    row[size_t(x) * 3 + 2] = srow[size_t(x) * 4 + 2];
+                }
+            }
+        }
+    } else {
+        const size_t src_stride = size_t(source.width) * 3;
+        const uint8_t* src_roi = source.pixels.data() + size_t(y0) * src_stride + size_t(x0) * 3;
+        swimmable::resize_lanczos4_u8(src_roi, x1 - x0, y1 - y0, src_stride, dst_roi, w, h, dst_stride, 3);
+        // Release large source image immediately before mask/JPEG/regression.
+        source = swimmable::Image{};
+        for (int y = 0; y < h; ++y) {
+            uint8_t* row = dst_roi + size_t(y) * dst_stride;
+            const uint8_t* mrow = resized_mask.data() + size_t(y) * size_t(w);
+            for (int x = 0; x < w; ++x) {
+                if (!mrow[x]) {
+                    row[size_t(x) * 3 + 0] = 0;
+                    row[size_t(x) * 3 + 1] = 0;
+                    row[size_t(x) * 3 + 2] = 0;
+                }
             }
         }
     }
@@ -457,7 +498,7 @@ SWM_EXPORT int swm_predict_jpeg(const uint8_t* jpeg_bytes, int jpeg_len, int ret
         const auto t0 = Clock::now();
         swimmable::Image img = swimmable::decode_jpeg_memory_exif(jpeg_bytes, static_cast<size_t>(jpeg_len));
         const auto t1 = Clock::now();
-        return run_pipeline(std::move(img), elapsed_ms(t0, t1), return_diagnostics != 0);
+        return run_pipeline(std::move(img), nullptr, 0, 0, elapsed_ms(t0, t1), return_diagnostics != 0);
     } catch (const std::exception& e) {
         g_state.clear_allocators();
         g_state.last_error = e.what();
@@ -476,20 +517,7 @@ SWM_EXPORT int swm_predict_rgba(const uint8_t* rgba_bytes, int width, int height
             g_state.last_error = "invalid_rgba_dimensions";
             return 1;
         }
-        const auto t0 = Clock::now();
-        const size_t pixel_count = size_t(width) * size_t(height);
-        swimmable::Image img{width, height, swimmable::PixelBuffer(pixel_count * 3)};
-        uint8_t* dst = img.pixels.data();
-        const uint8_t* src = rgba_bytes;
-        for (size_t i = 0; i < pixel_count; ++i) {
-            dst[0] = src[0];
-            dst[1] = src[1];
-            dst[2] = src[2];
-            dst += 3;
-            src += 4;
-        }
-        const auto t1 = Clock::now();
-        return run_pipeline(std::move(img), elapsed_ms(t0, t1), return_diagnostics != 0);
+        return run_pipeline(swimmable::Image{}, rgba_bytes, width, height, 0.0, return_diagnostics != 0);
     } catch (const std::exception& e) {
         g_state.clear_allocators();
         g_state.last_error = e.what();

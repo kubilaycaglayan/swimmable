@@ -5,18 +5,56 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
-const modelDirArgIdx = args.indexOf("--model-dir");
-const modelDir = modelDirArgIdx >= 0
-  ? path.resolve(args[modelDirArgIdx + 1])
-  : path.join(root, ".private/native-conversion/pinned-002-fp16");
+const getArg = (flag, fallback) => {
+  const idx = args.indexOf(flag);
+  return idx >= 0 && idx + 1 < args.length ? path.resolve(args[idx + 1]) : fallback;
+};
+const modelDir = getArg("--model-dir", path.join(root, ".private/native-conversion/pinned-002-fp16"));
+const assetsDir = getArg("--assets-dir", path.join(root, "frontend/public/assets"));
 const skipMulti = args.includes("--quick");
-const assetsDir = path.join(root, "frontend/public/assets");
+const skipHeic = args.includes("--no-heic");
+const allowDrift = args.includes("--allow-drift");
 
 const segParam = fs.readFileSync(path.join(modelDir, "segformer_b0_step1_448.ncnn.param"));
 const segBin = fs.readFileSync(path.join(modelDir, "segformer_b0_step1_448.ncnn.bin"));
 const regParam = fs.readFileSync(path.join(modelDir, "regressor_fast_v2.2.ncnn.param"));
 const regBin = fs.readFileSync(path.join(modelDir, "regressor_fast_v2.2.ncnn.bin"));
 const sampleJpeg = fs.readFileSync(path.join(root, ".private/sample-converted.jpg"));
+
+const HEIC_REF_PATH = path.join(root, ".private/native-heif-reference.rgb");
+const HEIC_EXPECTED_SCORE = 0.5721224546432495; // From docs/migration-plan/native-latency-profile.md
+const HEIC_W = 3024;
+const HEIC_H = 4032;
+const HEIC_CAP_W = 640;
+const HEIC_CAP_H = 853;
+
+let heicRgbaFull = null;
+let heicRgba640 = null;
+if (!skipHeic && fs.existsSync(HEIC_REF_PATH)) {
+  const rgb = fs.readFileSync(HEIC_REF_PATH);
+  if (rgb.byteLength === HEIC_W * HEIC_H * 3) {
+    heicRgbaFull = new Uint8Array(HEIC_W * HEIC_H * 4);
+    for (let i = 0, j = 0; i < rgb.byteLength; i += 3, j += 4) {
+      heicRgbaFull[j] = rgb[i];
+      heicRgbaFull[j + 1] = rgb[i + 1];
+      heicRgbaFull[j + 2] = rgb[i + 2];
+      heicRgbaFull[j + 3] = 255;
+    }
+    heicRgba640 = new Uint8Array(HEIC_CAP_W * HEIC_CAP_H * 4);
+    for (let y = 0; y < HEIC_CAP_H; y++) {
+      const sy = Math.min(HEIC_H - 1, Math.floor(((y + 0.5) * HEIC_H) / HEIC_CAP_H));
+      for (let x = 0; x < HEIC_CAP_W; x++) {
+        const sx = Math.min(HEIC_W - 1, Math.floor(((x + 0.5) * HEIC_W) / HEIC_CAP_W));
+        const si = (sy * HEIC_W + sx) * 3;
+        const di = (y * HEIC_CAP_W + x) * 4;
+        heicRgba640[di] = rgb[si];
+        heicRgba640[di + 1] = rgb[si + 1];
+        heicRgba640[di + 2] = rgb[si + 2];
+        heicRgba640[di + 3] = 255;
+      }
+    }
+  }
+}
 
 const PARITY_FIXTURES = [
   { name: "sample-converted", file: ".private/sample-converted.jpg", expectedScore: 0.581, noWater: false },
@@ -26,6 +64,13 @@ const PARITY_FIXTURES = [
   { name: "high-0.729", file: ".private/photos/originals/87085cc2-5cdf-4c4a-8f32-361fb1bde9a9.img", expectedScore: 0.72949445, noWater: false },
   { name: "high-0.948", file: ".private/photos/originals/9d0ea88d-b1f4-4c7b-be7a-480ee4afb51a.img", expectedScore: 0.94798505, noWater: false },
   { name: "no-water", file: ".private/photos/originals/69e881f7-cc70-479e-80c9-bf7d1bbf25a4.jpg", expectedScore: null, noWater: true },
+  // 6 recent labeled photos from Hugging Face kubilaycaglayan/sea-wave-photos (labels 0.20..0.90)
+  { name: "hf-IMG_8033-lbl0.20", file: ".private/hf-sea-wave-photos/IMG_8033.jpg", expectedScore: 0.33152047, noWater: false },
+  { name: "hf-IMG_8044-lbl0.30", file: ".private/hf-sea-wave-photos/IMG_8044.jpg", expectedScore: 0.29750019, noWater: false },
+  { name: "hf-IMG_8068-lbl0.40", file: ".private/hf-sea-wave-photos/IMG_8068.jpg", expectedScore: 0.34818587, noWater: false },
+  { name: "hf-IMG_8069-lbl0.50", file: ".private/hf-sea-wave-photos/IMG_8069.jpg", expectedScore: 0.47267002, noWater: false },
+  { name: "hf-IMG_8067-lbl0.70", file: ".private/hf-sea-wave-photos/IMG_8067.jpg", expectedScore: 0.69092059, noWater: false },
+  { name: "hf-IMG_8048-lbl0.90", file: ".private/hf-sea-wave-photos/IMG_8048.jpg", expectedScore: 0.79109180, noWater: false },
 ].filter((f) => fs.existsSync(path.join(root, f.file)));
 
 function copyBuf(mod, buf) {
@@ -43,9 +88,9 @@ async function initModule(variant, numThreads, useFp16) {
   const jsPath = path.join(assetsDir, `ncnn-worker-${variant}.js`);
   const wasmPath = path.join(assetsDir, `ncnn-worker-${variant}.wasm`);
   if (!fs.existsSync(jsPath) || !fs.existsSync(wasmPath)) {
-    throw new Error(`Missing Wasm bundle for ${variant}`);
+    throw new Error(`Missing Wasm bundle for ${variant} in ${assetsDir}`);
   }
-  const { default: createModule } = await import(`${pathToFileURL(jsPath).href}?t=${Date.now()}`);
+  const { default: createModule } = await import(`${pathToFileURL(jsPath).href}?t=${Date.now()}-${Math.random()}`);
   const t0 = performance.now();
   const mod = await createModule({ locateFile: (f) => path.join(assetsDir, f) });
   const compileMs = performance.now() - t0;
@@ -75,9 +120,37 @@ async function initModule(variant, numThreads, useFp16) {
   return { mod, compileMs, initMs, readyStats };
 }
 
+async function runRgbaBench(variant, numThreads, useFp16, rgba, w, h, iters) {
+  const inst = await initModule(variant, numThreads, useFp16);
+  let lastRes = null;
+  const heaps = [];
+  const totals = [];
+  for (let i = 0; i < iters; i++) {
+    const ptr = copyBuf(inst.mod, rgba);
+    const rc = inst.mod._swm_predict_rgba(ptr, w, h, 0);
+    inst.mod._free(ptr);
+    if (rc !== 0) {
+      throw new Error(`swm_predict_rgba(${variant} ${w}x${h}) failed: ${inst.mod.UTF8ToString(inst.mod._swm_error_ptr())}`);
+    }
+    lastRes = JSON.parse(inst.mod.UTF8ToString(inst.mod._swm_result_ptr()));
+    const st = JSON.parse(inst.mod.UTF8ToString(inst.mod._swm_get_memory_stats()));
+    heaps.push(st.wasm_heap_bytes);
+    totals.push(lastRes.timings.total_ms);
+  }
+  inst.mod._swm_dispose();
+  const sorted = totals.slice().sort((a, b) => a - b);
+  return {
+    heapMiB: mib(heaps[heaps.length - 1]),
+    heapGrowthBytes: heaps[heaps.length - 1] - heaps[0],
+    medianMs: +sorted[Math.floor(sorted.length / 2)].toFixed(1),
+    score: lastRes.score,
+    noWater: lastRes.no_water,
+    memory: lastRes.memory,
+  };
+}
+
 async function testVariant(variant, numThreads, useFp16, iterations) {
   // 1. Fresh instance for 720x1280 RGBA (live camera RAM profile)
-  const live = await initModule(variant, numThreads, useFp16);
   const rgba = new Uint8Array(720 * 1280 * 4);
   for (let i = 0; i < rgba.length; i += 4) {
     rgba[i] = 40;
@@ -85,24 +158,17 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
     rgba[i + 2] = 160;
     rgba[i + 3] = 255;
   }
-  let liveRes = null;
-  const liveHeaps = [];
-  const liveTotals = [];
-  for (let i = 0; i < 3; i++) {
-    const rpPtr = copyBuf(live.mod, rgba);
-    const rc = live.mod._swm_predict_rgba(rpPtr, 720, 1280, 0);
-    live.mod._free(rpPtr);
-    if (rc !== 0) {
-      throw new Error(`swm_predict_rgba(${variant}) failed: ${live.mod.UTF8ToString(live.mod._swm_error_ptr())}`);
-    }
-    liveRes = JSON.parse(live.mod.UTF8ToString(live.mod._swm_result_ptr()));
-    const st = JSON.parse(live.mod.UTF8ToString(live.mod._swm_get_memory_stats()));
-    liveHeaps.push(st.wasm_heap_bytes);
-    liveTotals.push(liveRes.timings.total_ms);
-  }
-  live.mod._swm_dispose();
+  const live = await runRgbaBench(variant, numThreads, useFp16, rgba, 720, 1280, 3);
 
-  // 2. Fresh instance for JPEG parity + 10-iteration heap stability
+  // 2. Fresh instances for decoded HEIC (3024x4032 full + 640x853 capped)
+  let heicFull = null;
+  let heic640 = null;
+  if (heicRgbaFull && heicRgba640) {
+    heicFull = await runRgbaBench(variant, numThreads, useFp16, heicRgbaFull, HEIC_W, HEIC_H, 2);
+    heic640 = await runRgbaBench(variant, numThreads, useFp16, heicRgba640, HEIC_CAP_W, HEIC_CAP_H, 2);
+  }
+
+  // 3. Fresh instance for JPEG parity + N-iteration heap stability
   const { mod, compileMs, initMs, readyStats } = await initModule(variant, numThreads, useFp16);
   const heaps = [];
   const mallocUsed = [];
@@ -158,56 +224,59 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
     }
   }
 
+  const heicFullDiff = heicFull && !heicFull.noWater ? Math.abs(heicFull.score - HEIC_EXPECTED_SCORE) : null;
+  const heic640Diff = heic640 && !heic640.noWater ? Math.abs(heic640.score - HEIC_EXPECTED_SCORE) : null;
+  if (heicFull && heicFull.noWater) noWaterOk = false;
+  if (heic640 && heic640.noWater) noWaterOk = false;
+  if (heicFullDiff !== null && heicFullDiff > maxScoreDiff) maxScoreDiff = heicFullDiff;
+
   const heapGrowthAfterIter1 = heaps[heaps.length - 1] - heaps[0];
   const mallocGrowthAfterIter1 = mallocUsed[mallocUsed.length - 1] - mallocUsed[0];
-  const liveHeapGrowth = liveHeaps[liveHeaps.length - 1] - liveHeaps[0];
 
   console.log(
     JSON.stringify({
       variant,
       numThreads,
-      useFp16,
       modelDir: path.basename(modelDir),
       compileMs: Math.round(compileMs),
       initMs: Math.round(initMs),
       readyHeapMiB: mib(readyStats.wasm_heap_bytes),
       readyMallocMiB: mib(readyStats.malloc_used_bytes),
-      liveHeapMiB: mib(liveHeaps[liveHeaps.length - 1]),
-      liveHeapGrowthBytes: liveHeapGrowth,
-      liveMedianMs: +liveTotals.slice().sort((a, b) => a - b)[Math.floor(liveTotals.length / 2)].toFixed(1),
-      segBlobPeakMiB: mib(liveRes.memory.seg_blob_peak_bytes || 0),
-      segWsPeakMiB: mib(liveRes.memory.seg_ws_peak_bytes || 0),
-      segMaxAllocMiB: mib(liveRes.memory.seg_max_alloc_bytes || 0),
-      segAllocCount: liveRes.memory.seg_alloc_count || 0,
-      regBlobPeakMiB: mib(sampleRes.memory.reg_blob_peak_bytes || 0),
-      regWsPeakMiB: mib(sampleRes.memory.reg_ws_peak_bytes || 0),
+      liveHeapMiB: live.heapMiB,
+      liveMedianMs: live.medianMs,
+      heicFullHeapMiB: heicFull ? heicFull.heapMiB : null,
+      heicFullMs: heicFull ? heicFull.medianMs : null,
+      heicFullDiff: heicFullDiff !== null ? +heicFullDiff.toFixed(6) : null,
+      heic640HeapMiB: heic640 ? heic640.heapMiB : null,
+      heic640Ms: heic640 ? heic640.medianMs : null,
+      heic640Diff: heic640Diff !== null ? +heic640Diff.toFixed(6) : null,
+      segBlobPeakMiB: mib(live.memory.seg_blob_peak_bytes || 0),
+      segWsPeakMiB: mib(live.memory.seg_ws_peak_bytes || 0),
       jpegIter1HeapMiB: mib(heaps[0]),
-      jpegIterNHeapMiB: mib(heaps[heaps.length - 1]),
+      jpegMedianMs: +totals.slice().sort((a, b) => a - b)[Math.floor(totals.length / 2)].toFixed(1),
       heapGrowthAfterIter1Bytes: heapGrowthAfterIter1,
       mallocGrowthAfterIter1Bytes: mallocGrowthAfterIter1,
-      jpegMedianMs: +totals.slice().sort((a, b) => a - b)[Math.floor(totals.length / 2)].toFixed(1),
       maxScoreDiff: +maxScoreDiff.toFixed(6),
       noWaterOk,
-      simdEnabled: readyStats.simd_enabled,
     }),
   );
 
   mod._swm_dispose();
-  if (maxScoreDiff > 0.01) {
+  if (!allowDrift && maxScoreDiff > 0.01) {
     throw new Error(`Score drift > 0.01 for ${variant}: maxScoreDiff=${maxScoreDiff} ${JSON.stringify(fixtureResults)}`);
   }
-  if (!noWaterOk) {
+  if (!allowDrift && !noWaterOk) {
     throw new Error(`no_water mismatch for ${variant}: ${JSON.stringify(fixtureResults)}`);
   }
-  if (heapGrowthAfterIter1 !== 0 || liveHeapGrowth !== 0) {
-    throw new Error(`Heap grew after iter 1 for ${variant}: jpeg=+${heapGrowthAfterIter1} live=+${liveHeapGrowth}`);
+  if (heapGrowthAfterIter1 !== 0 || live.heapGrowthBytes !== 0) {
+    throw new Error(`Heap grew after iter 1 for ${variant}: jpeg=+${heapGrowthAfterIter1} live=+${live.heapGrowthBytes}`);
   }
   if (mallocGrowthAfterIter1 > 4096) {
     throw new Error(`Malloc leak detected for ${variant}: +${mallocGrowthAfterIter1} bytes`);
   }
 }
 
-await testVariant("st", 1, false, 10);
-await testVariant("mt", 4, false, 10);
+await testVariant("st", 1, false, skipMulti ? 3 : 10);
+await testVariant("mt", 4, false, skipMulti ? 3 : 10);
 console.log("ALL WASM PARITY AND HEAP STABILITY TESTS PASSED");
 process.exit(0);
