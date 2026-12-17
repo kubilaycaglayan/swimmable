@@ -1402,3 +1402,440 @@ private:
     ncnn::Mat w1_, b1_, w2_, b2_;
 };
 DEFINE_LAYER_CREATOR(SEBlockSwish)
+
+// P31: Strip-tiled fused SegFormer MixFFN_HWC:
+//   Gemm_up (C->H) + ConvDW3x3GELU_HWC (H, SxS) + Gemm_down (H->C) + ResidualAdd
+// Eliminates both 6.42 MiB expanded intermediate blobs, ~92 MiB DRAM traffic/frame,
+// all ConvDW halo copies, and 24 OpenMP barriers per frame.
+class MixFFN_HWC : public ncnn::Layer {
+public:
+    MixFFN_HWC() { one_blob_only = false; support_inplace = false; support_packing = false; }
+    int load_param(const ncnn::ParamDict& pd) override {
+        c_in_ = pd.get(0, 32);
+        c_hid_ = pd.get(1, 128);
+        side_ = pd.get(2, 112);
+        return 0;
+    }
+    int load_model(const ncnn::ModelBin& mb) override {
+        ncnn::Mat w_up = mb.load(c_in_, c_hid_, 0);
+        b_up_ = mb.load(c_hid_, 1, 0);
+        ncnn::Mat w_dw = mb.load(c_hid_ * 9, 0);
+        b_dw_ = mb.load(c_hid_, 1);
+        ncnn::Mat w_down = mb.load(c_hid_, c_in_, 0);
+        b_down_ = mb.load(c_in_, 1, 0);
+        if (w_up.empty() || b_up_.empty() || w_dw.empty() || b_dw_.empty() || w_down.empty() || b_down_.empty())
+            return -100;
+        if ((c_in_ % kNB) != 0 || (c_hid_ % kNB) != 0) return -1;
+
+        // Pack w_up[H, C] -> w_up_p_[H/NB, C, NB]
+        w_up_p_.resize(size_t(c_hid_) * size_t(c_in_));
+        const float* wu = w_up;
+        for (int ob = 0; ob < c_hid_; ob += kNB) {
+            float* dst = w_up_p_.data() + size_t(ob) * size_t(c_in_);
+            for (int ic = 0; ic < c_in_; ++ic) {
+                for (int j = 0; j < kNB; ++j) {
+                    dst[size_t(ic) * kNB + j] = wu[size_t(ob + j) * size_t(c_in_) + size_t(ic)];
+                }
+            }
+        }
+        // Transpose w_dw[H, 9] -> w_dw_t_[9, H]
+        w_dw_t_.resize(size_t(9) * size_t(c_hid_));
+        const float* wd = w_dw;
+        for (int h = 0; h < c_hid_; ++h) {
+            for (int k = 0; k < 9; ++k) {
+                w_dw_t_[size_t(k) * size_t(c_hid_) + size_t(h)] = wd[size_t(h) * 9 + size_t(k)];
+            }
+        }
+        // Pack w_down[C, H] -> w_down_p_[C/NB, H, NB]
+        w_down_p_.resize(size_t(c_in_) * size_t(c_hid_));
+        const float* wdn = w_down;
+        for (int ob = 0; ob < c_in_; ob += kNB) {
+            float* dst = w_down_p_.data() + size_t(ob) * size_t(c_hid_);
+            for (int ih = 0; ih < c_hid_; ++ih) {
+                for (int j = 0; j < kNB; ++j) {
+                    dst[size_t(ih) * kNB + j] = wdn[size_t(ob + j) * size_t(c_hid_) + size_t(ih)];
+                }
+            }
+        }
+        return 0;
+    }
+
+    int forward(const std::vector<ncnn::Mat>& bottom_blobs, std::vector<ncnn::Mat>& top_blobs, const ncnn::Option& opt) const override {
+        if (bottom_blobs.size() != 2) return -1;
+        const ncnn::Mat& in = bottom_blobs[0];
+        const ncnn::Mat& res = bottom_blobs[1];
+        const int C = c_in_, H = c_hid_, S = side_;
+        if (in.dims != 2 || in.w != C || in.h != S * S || in.elempack != 1) return -1;
+        if (res.dims != 2 || res.w != C || res.h != S * S || res.elempack != 1) return -1;
+
+        ncnn::Mat& out = top_blobs[0];
+        out.create(C, S * S, 4u, opt.blob_allocator);
+        if (out.empty()) return -100;
+
+        const float* in_ptr = in;
+        const float* res_ptr = res;
+        float* out_ptr = out;
+        const float* wup = w_up_p_.data();
+        const float* bup = b_up_;
+        const float* wdw = w_dw_t_.data();
+        const float* bdw = b_dw_;
+        const float* wdn = w_down_p_.data();
+        const float* bdn = b_down_;
+
+        auto gemm_row = [](const float* src, const float* res_opt, float* dst, int np, int K, int N,
+                           const float* wp, const float* bp) {
+            int p = 0;
+#ifdef __AVX2__
+            for (; p + 3 < np; p += 4) {
+                const float* s0 = src + size_t(p + 0) * K;
+                const float* s1 = src + size_t(p + 1) * K;
+                const float* s2 = src + size_t(p + 2) * K;
+                const float* s3 = src + size_t(p + 3) * K;
+                float* d0 = dst + size_t(p + 0) * N;
+                float* d1 = dst + size_t(p + 1) * N;
+                float* d2 = dst + size_t(p + 2) * N;
+                float* d3 = dst + size_t(p + 3) * N;
+                const float* r0 = res_opt ? res_opt + size_t(p + 0) * N : nullptr;
+                const float* r1 = res_opt ? res_opt + size_t(p + 1) * N : nullptr;
+                const float* r2 = res_opt ? res_opt + size_t(p + 2) * N : nullptr;
+                const float* r3 = res_opt ? res_opt + size_t(p + 3) * N : nullptr;
+                for (int ob = 0; ob < N; ob += 16) {
+                    __m256 b0 = _mm256_loadu_ps(bp + ob + 0);
+                    __m256 b1 = _mm256_loadu_ps(bp + ob + 8);
+                    __m256 a00 = r0 ? _mm256_add_ps(b0, _mm256_loadu_ps(r0 + ob + 0)) : b0;
+                    __m256 a01 = r0 ? _mm256_add_ps(b1, _mm256_loadu_ps(r0 + ob + 8)) : b1;
+                    __m256 a10 = r1 ? _mm256_add_ps(b0, _mm256_loadu_ps(r1 + ob + 0)) : b0;
+                    __m256 a11 = r1 ? _mm256_add_ps(b1, _mm256_loadu_ps(r1 + ob + 8)) : b1;
+                    __m256 a20 = r2 ? _mm256_add_ps(b0, _mm256_loadu_ps(r2 + ob + 0)) : b0;
+                    __m256 a21 = r2 ? _mm256_add_ps(b1, _mm256_loadu_ps(r2 + ob + 8)) : b1;
+                    __m256 a30 = r3 ? _mm256_add_ps(b0, _mm256_loadu_ps(r3 + ob + 0)) : b0;
+                    __m256 a31 = r3 ? _mm256_add_ps(b1, _mm256_loadu_ps(r3 + ob + 8)) : b1;
+                    const float* w = wp + size_t(ob) * size_t(K);
+                    for (int k = 0; k < K; ++k, w += 16) {
+                        __m256 w0 = _mm256_loadu_ps(w + 0);
+                        __m256 w1 = _mm256_loadu_ps(w + 8);
+                        __m256 v0 = _mm256_broadcast_ss(s0 + k);
+                        __m256 v1 = _mm256_broadcast_ss(s1 + k);
+                        __m256 v2 = _mm256_broadcast_ss(s2 + k);
+                        __m256 v3 = _mm256_broadcast_ss(s3 + k);
+                        a00 = swimmable_simd::fmadd256_ps(v0, w0, a00);
+                        a01 = swimmable_simd::fmadd256_ps(v0, w1, a01);
+                        a10 = swimmable_simd::fmadd256_ps(v1, w0, a10);
+                        a11 = swimmable_simd::fmadd256_ps(v1, w1, a11);
+                        a20 = swimmable_simd::fmadd256_ps(v2, w0, a20);
+                        a21 = swimmable_simd::fmadd256_ps(v2, w1, a21);
+                        a30 = swimmable_simd::fmadd256_ps(v3, w0, a30);
+                        a31 = swimmable_simd::fmadd256_ps(v3, w1, a31);
+                    }
+                    _mm256_storeu_ps(d0 + ob + 0, a00); _mm256_storeu_ps(d0 + ob + 8, a01);
+                    _mm256_storeu_ps(d1 + ob + 0, a10); _mm256_storeu_ps(d1 + ob + 8, a11);
+                    _mm256_storeu_ps(d2 + ob + 0, a20); _mm256_storeu_ps(d2 + ob + 8, a21);
+                    _mm256_storeu_ps(d3 + ob + 0, a30); _mm256_storeu_ps(d3 + ob + 8, a31);
+                }
+            }
+            for (; p < np; ++p) {
+                const float* s0 = src + size_t(p) * K;
+                float* d0 = dst + size_t(p) * N;
+                const float* r0 = res_opt ? res_opt + size_t(p) * N : nullptr;
+                for (int ob = 0; ob < N; ob += 16) {
+                    __m256 a0 = _mm256_loadu_ps(bp + ob + 0);
+                    __m256 a1 = _mm256_loadu_ps(bp + ob + 8);
+                    if (r0) {
+                        a0 = _mm256_add_ps(a0, _mm256_loadu_ps(r0 + ob + 0));
+                        a1 = _mm256_add_ps(a1, _mm256_loadu_ps(r0 + ob + 8));
+                    }
+                    const float* w = wp + size_t(ob) * size_t(K);
+                    for (int k = 0; k < K; ++k, w += 16) {
+                        __m256 v0 = _mm256_broadcast_ss(s0 + k);
+                        a0 = swimmable_simd::fmadd256_ps(v0, _mm256_loadu_ps(w + 0), a0);
+                        a1 = swimmable_simd::fmadd256_ps(v0, _mm256_loadu_ps(w + 8), a1);
+                    }
+                    _mm256_storeu_ps(d0 + ob + 0, a0); _mm256_storeu_ps(d0 + ob + 8, a1);
+                }
+            }
+#elif defined(__wasm_simd128__)
+            for (; p + 3 < np; p += 4) {
+                const float* s0 = src + size_t(p + 0) * K;
+                const float* s1 = src + size_t(p + 1) * K;
+                const float* s2 = src + size_t(p + 2) * K;
+                const float* s3 = src + size_t(p + 3) * K;
+                float* d0 = dst + size_t(p + 0) * N;
+                float* d1 = dst + size_t(p + 1) * N;
+                float* d2 = dst + size_t(p + 2) * N;
+                float* d3 = dst + size_t(p + 3) * N;
+                const float* r0 = res_opt ? res_opt + size_t(p + 0) * N : nullptr;
+                const float* r1 = res_opt ? res_opt + size_t(p + 1) * N : nullptr;
+                const float* r2 = res_opt ? res_opt + size_t(p + 2) * N : nullptr;
+                const float* r3 = res_opt ? res_opt + size_t(p + 3) * N : nullptr;
+                for (int ob = 0; ob < N; ob += 8) {
+                    v128_t b0 = wasm_v128_load(bp + ob + 0);
+                    v128_t b1 = wasm_v128_load(bp + ob + 4);
+                    v128_t a00 = r0 ? wasm_f32x4_add(b0, wasm_v128_load(r0 + ob + 0)) : b0;
+                    v128_t a01 = r0 ? wasm_f32x4_add(b1, wasm_v128_load(r0 + ob + 4)) : b1;
+                    v128_t a10 = r1 ? wasm_f32x4_add(b0, wasm_v128_load(r1 + ob + 0)) : b0;
+                    v128_t a11 = r1 ? wasm_f32x4_add(b1, wasm_v128_load(r1 + ob + 4)) : b1;
+                    v128_t a20 = r2 ? wasm_f32x4_add(b0, wasm_v128_load(r2 + ob + 0)) : b0;
+                    v128_t a21 = r2 ? wasm_f32x4_add(b1, wasm_v128_load(r2 + ob + 4)) : b1;
+                    v128_t a30 = r3 ? wasm_f32x4_add(b0, wasm_v128_load(r3 + ob + 0)) : b0;
+                    v128_t a31 = r3 ? wasm_f32x4_add(b1, wasm_v128_load(r3 + ob + 4)) : b1;
+                    const float* w = wp + size_t(ob) * size_t(K);
+                    for (int k = 0; k < K; ++k, w += 8) {
+                        v128_t w0 = wasm_v128_load(w + 0);
+                        v128_t w1 = wasm_v128_load(w + 4);
+                        v128_t v0 = wasm_v128_load32_splat(s0 + k);
+                        v128_t v1 = wasm_v128_load32_splat(s1 + k);
+                        v128_t v2 = wasm_v128_load32_splat(s2 + k);
+                        v128_t v3 = wasm_v128_load32_splat(s3 + k);
+                        a00 = swimmable_simd::fmadd_f32x4(v0, w0, a00);
+                        a01 = swimmable_simd::fmadd_f32x4(v0, w1, a01);
+                        a10 = swimmable_simd::fmadd_f32x4(v1, w0, a10);
+                        a11 = swimmable_simd::fmadd_f32x4(v1, w1, a11);
+                        a20 = swimmable_simd::fmadd_f32x4(v2, w0, a20);
+                        a21 = swimmable_simd::fmadd_f32x4(v2, w1, a21);
+                        a30 = swimmable_simd::fmadd_f32x4(v3, w0, a30);
+                        a31 = swimmable_simd::fmadd_f32x4(v3, w1, a31);
+                    }
+                    wasm_v128_store(d0 + ob + 0, a00); wasm_v128_store(d0 + ob + 4, a01);
+                    wasm_v128_store(d1 + ob + 0, a10); wasm_v128_store(d1 + ob + 4, a11);
+                    wasm_v128_store(d2 + ob + 0, a20); wasm_v128_store(d2 + ob + 4, a21);
+                    wasm_v128_store(d3 + ob + 0, a30); wasm_v128_store(d3 + ob + 4, a31);
+                }
+            }
+            for (; p < np; ++p) {
+                const float* s0 = src + size_t(p) * K;
+                float* d0 = dst + size_t(p) * N;
+                const float* r0 = res_opt ? res_opt + size_t(p) * N : nullptr;
+                for (int ob = 0; ob < N; ob += 8) {
+                    v128_t a0 = wasm_v128_load(bp + ob + 0);
+                    v128_t a1 = wasm_v128_load(bp + ob + 4);
+                    if (r0) {
+                        a0 = wasm_f32x4_add(a0, wasm_v128_load(r0 + ob + 0));
+                        a1 = wasm_f32x4_add(a1, wasm_v128_load(r0 + ob + 4));
+                    }
+                    const float* w = wp + size_t(ob) * size_t(K);
+                    for (int k = 0; k < K; ++k, w += 8) {
+                        v128_t v0 = wasm_v128_load32_splat(s0 + k);
+                        a0 = swimmable_simd::fmadd_f32x4(v0, wasm_v128_load(w + 0), a0);
+                        a1 = swimmable_simd::fmadd_f32x4(v0, wasm_v128_load(w + 4), a1);
+                    }
+                    wasm_v128_store(d0 + ob + 0, a0); wasm_v128_store(d0 + ob + 4, a1);
+                }
+            }
+#else
+            for (; p < np; ++p) {
+                const float* s0 = src + size_t(p) * K;
+                float* d0 = dst + size_t(p) * N;
+                const float* r0 = res_opt ? res_opt + size_t(p) * N : nullptr;
+                for (int ob = 0; ob < N; ob += kNB) {
+                    float acc[kNB];
+                    for (int j = 0; j < kNB; ++j) acc[j] = bp[ob + j] + (r0 ? r0[ob + j] : 0.f);
+                    const float* w = wp + size_t(ob) * size_t(K);
+                    for (int k = 0; k < K; ++k, w += kNB) {
+                        const float v = s0[k];
+                        for (int j = 0; j < kNB; ++j) acc[j] += v * w[j];
+                    }
+                    for (int j = 0; j < kNB; ++j) d0[ob + j] = acc[j];
+                }
+            }
+#endif
+        };
+
+#ifdef __wasm_simd128__
+        auto gelu_f32x4 = [](v128_t x) -> v128_t {
+            const v128_t c_zero = wasm_f32x4_splat(0.0f);
+            const v128_t c_half = wasm_f32x4_splat(0.5f);
+            const v128_t c_1 = wasm_f32x4_splat(1.0f);
+            const v128_t z = wasm_f32x4_mul(wasm_f32x4_abs(x), wasm_f32x4_splat(0.7071067811865475f));
+            const v128_t t = wasm_f32x4_div(c_1, swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(0.3275911f), z, c_1));
+            const v128_t t2 = wasm_f32x4_mul(t, t);
+            const v128_t p01 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(-0.284496736f), t, wasm_f32x4_splat(0.254829592f));
+            const v128_t p23 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(-1.453152027f), t, wasm_f32x4_splat(1.421413741f));
+            const v128_t p234 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(1.061405429f), t2, p23);
+            const v128_t poly = wasm_f32x4_mul(t, swimmable_simd::fmadd_f32x4(p234, t2, p01));
+            const v128_t u = swimmable_simd::fmax_f32x4(wasm_f32x4_neg(wasm_f32x4_mul(z, z)), wasm_f32x4_splat(-88.0f));
+            const v128_t nf = wasm_f32x4_nearest(wasm_f32x4_mul(u, wasm_f32x4_splat(1.4426950408889634f)));
+            const v128_t r = swimmable_simd::fmadd_f32x4(nf, wasm_f32x4_splat(2.12194440e-4f), swimmable_simd::fmadd_f32x4(nf, wasm_f32x4_splat(-0.693359375f), u));
+            const v128_t r2 = wasm_f32x4_mul(r, r);
+            const v128_t r4 = wasm_f32x4_mul(r2, r2);
+            const v128_t q01 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(1.6666665459e-1f), r, wasm_f32x4_splat(5.0000001201e-1f));
+            const v128_t q23 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(8.3334519073e-3f), r, wasm_f32x4_splat(4.1665795894e-2f));
+            const v128_t q45 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(1.9875691500e-4f), r, wasm_f32x4_splat(1.3981999507e-3f));
+            const v128_t q03 = swimmable_simd::fmadd_f32x4(q23, r2, q01);
+            const v128_t ep = swimmable_simd::fmadd_f32x4(swimmable_simd::fmadd_f32x4(q45, r4, q03), r2, wasm_f32x4_add(r, c_1));
+            const v128_t pow2n = wasm_i32x4_shl(wasm_i32x4_add(swimmable_simd::trunc_i32x4(nf), wasm_i32x4_splat(127)), 23);
+            const v128_t erfc_abs = wasm_f32x4_mul(poly, wasm_f32x4_mul(ep, pow2n));
+            const v128_t half_x_erfc = wasm_f32x4_mul(wasm_f32x4_mul(c_half, x), erfc_abs);
+            return wasm_v128_bitselect(wasm_f32x4_sub(x, half_x_erfc), half_x_erfc, wasm_f32x4_ge(x, c_zero));
+        };
+#elif defined(__AVX2__)
+        auto gelu_f32x8 = [](__m256 x) -> __m256 {
+            const __m256 c_zero = _mm256_setzero_ps();
+            const __m256 c_half = _mm256_set1_ps(0.5f);
+            const __m256 c_1 = _mm256_set1_ps(1.0f);
+            const __m256 abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
+            const __m256 z = _mm256_mul_ps(_mm256_and_ps(x, abs_mask), _mm256_set1_ps(0.7071067811865475f));
+            const __m256 d = swimmable_simd::fmadd256_ps(_mm256_set1_ps(0.3275911f), z, c_1);
+            const __m256 rcp = _mm256_rcp_ps(d);
+            const __m256 t = _mm256_mul_ps(rcp, swimmable_simd::fnmadd256_ps(d, rcp, _mm256_set1_ps(2.0f)));
+            const __m256 t2 = _mm256_mul_ps(t, t);
+            const __m256 p01 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(-0.284496736f), t, _mm256_set1_ps(0.254829592f));
+            const __m256 p23 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(-1.453152027f), t, _mm256_set1_ps(1.421413741f));
+            const __m256 p234 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(1.061405429f), t2, p23);
+            const __m256 poly = _mm256_mul_ps(t, swimmable_simd::fmadd256_ps(p234, t2, p01));
+            const __m256 u = _mm256_max_ps(_mm256_sub_ps(c_zero, _mm256_mul_ps(z, z)), _mm256_set1_ps(-88.0f));
+            const __m256 nf = _mm256_round_ps(_mm256_mul_ps(u, _mm256_set1_ps(1.4426950408889634f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+            const __m256 r = swimmable_simd::fmadd256_ps(nf, _mm256_set1_ps(2.12194440e-4f), swimmable_simd::fmadd256_ps(nf, _mm256_set1_ps(-0.693359375f), u));
+            const __m256 r2 = _mm256_mul_ps(r, r);
+            const __m256 r4 = _mm256_mul_ps(r2, r2);
+            const __m256 q01 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(1.6666665459e-1f), r, _mm256_set1_ps(5.0000001201e-1f));
+            const __m256 q23 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(8.3334519073e-3f), r, _mm256_set1_ps(4.1665795894e-2f));
+            const __m256 q45 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(1.9875691500e-4f), r, _mm256_set1_ps(1.3981999507e-3f));
+            const __m256 q03 = swimmable_simd::fmadd256_ps(q23, r2, q01);
+            const __m256 ep = swimmable_simd::fmadd256_ps(swimmable_simd::fmadd256_ps(q45, r4, q03), r2, _mm256_add_ps(r, c_1));
+            const __m256 pow2n = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(nf), _mm256_set1_epi32(127)), 23));
+            const __m256 erfc_abs = _mm256_mul_ps(poly, _mm256_mul_ps(ep, pow2n));
+            const __m256 half_x_erfc = _mm256_mul_ps(_mm256_mul_ps(c_half, x), erfc_abs);
+            return _mm256_blendv_ps(half_x_erfc, _mm256_sub_ps(x, half_x_erfc), _mm256_cmp_ps(x, c_zero, _CMP_GE_OQ));
+        };
+#endif
+
+        auto dw_gelu_pixel = [&](const float* r_top, const float* r_mid, const float* r_bot, int x, float* dst) {
+            const bool interior = (r_top != nullptr && r_bot != nullptr && x > 0 && x + 1 < S);
+            if (interior) {
+                const float* p0 = r_top + size_t(x - 1) * H;
+                const float* p1 = r_top + size_t(x + 0) * H;
+                const float* p2 = r_top + size_t(x + 1) * H;
+                const float* p3 = r_mid + size_t(x - 1) * H;
+                const float* p4 = r_mid + size_t(x + 0) * H;
+                const float* p5 = r_mid + size_t(x + 1) * H;
+                const float* p6 = r_bot + size_t(x - 1) * H;
+                const float* p7 = r_bot + size_t(x + 0) * H;
+                const float* p8 = r_bot + size_t(x + 1) * H;
+                const float* w0 = wdw + size_t(0) * H;
+                const float* w1 = wdw + size_t(1) * H;
+                const float* w2 = wdw + size_t(2) * H;
+                const float* w3 = wdw + size_t(3) * H;
+                const float* w4 = wdw + size_t(4) * H;
+                const float* w5 = wdw + size_t(5) * H;
+                const float* w6 = wdw + size_t(6) * H;
+                const float* w7 = wdw + size_t(7) * H;
+                const float* w8 = wdw + size_t(8) * H;
+#ifdef __AVX2__
+                for (int c = 0; c < H; c += 8) {
+                    __m256 a = _mm256_loadu_ps(bdw + c);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p0 + c), _mm256_loadu_ps(w0 + c), a);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p1 + c), _mm256_loadu_ps(w1 + c), a);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p2 + c), _mm256_loadu_ps(w2 + c), a);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p3 + c), _mm256_loadu_ps(w3 + c), a);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p4 + c), _mm256_loadu_ps(w4 + c), a);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p5 + c), _mm256_loadu_ps(w5 + c), a);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p6 + c), _mm256_loadu_ps(w6 + c), a);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p7 + c), _mm256_loadu_ps(w7 + c), a);
+                    a = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p8 + c), _mm256_loadu_ps(w8 + c), a);
+                    _mm256_storeu_ps(dst + c, gelu_f32x8(a));
+                }
+#elif defined(__wasm_simd128__)
+                for (int c = 0; c < H; c += 4) {
+                    v128_t a = wasm_v128_load(bdw + c);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p0 + c), wasm_v128_load(w0 + c), a);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p1 + c), wasm_v128_load(w1 + c), a);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p2 + c), wasm_v128_load(w2 + c), a);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p3 + c), wasm_v128_load(w3 + c), a);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p4 + c), wasm_v128_load(w4 + c), a);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p5 + c), wasm_v128_load(w5 + c), a);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p6 + c), wasm_v128_load(w6 + c), a);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p7 + c), wasm_v128_load(w7 + c), a);
+                    a = swimmable_simd::fmadd_f32x4(wasm_v128_load(p8 + c), wasm_v128_load(w8 + c), a);
+                    wasm_v128_store(dst + c, gelu_f32x4(a));
+                }
+#else
+                for (int c = 0; c < H; ++c) {
+                    float a = bdw[c] + p0[c]*w0[c] + p1[c]*w1[c] + p2[c]*w2[c] + p3[c]*w3[c] + p4[c]*w4[c] + p5[c]*w5[c] + p6[c]*w6[c] + p7[c]*w7[c] + p8[c]*w8[c];
+                    dst[c] = 0.5f * a * std::erfc(-a * 0.7071067811865475f);
+                }
+#endif
+                return;
+            }
+            const float* rows[3] = {r_top, r_mid, r_bot};
+            for (int c = 0; c < H; ++c) dst[c] = bdw[c];
+            for (int ky = 0; ky < 3; ++ky) {
+                const float* rp = rows[ky];
+                if (!rp) continue;
+                for (int kx = 0; kx < 3; ++kx) {
+                    const int ix = x + kx - 1;
+                    if (ix < 0 || ix >= S) continue;
+                    const float* sp = rp + size_t(ix) * H;
+                    const float* wp = wdw + size_t(ky * 3 + kx) * H;
+#ifdef __AVX2__
+                    for (int c = 0; c < H; c += 8) {
+                        _mm256_storeu_ps(dst + c, swimmable_simd::fmadd256_ps(_mm256_loadu_ps(sp + c), _mm256_loadu_ps(wp + c), _mm256_loadu_ps(dst + c)));
+                    }
+#elif defined(__wasm_simd128__)
+                    for (int c = 0; c < H; c += 4) {
+                        wasm_v128_store(dst + c, swimmable_simd::fmadd_f32x4(wasm_v128_load(sp + c), wasm_v128_load(wp + c), wasm_v128_load(dst + c)));
+                    }
+#else
+                    for (int c = 0; c < H; ++c) dst[c] += sp[c] * wp[c];
+#endif
+                }
+            }
+#ifdef __AVX2__
+            for (int c = 0; c < H; c += 8) _mm256_storeu_ps(dst + c, gelu_f32x8(_mm256_loadu_ps(dst + c)));
+#elif defined(__wasm_simd128__)
+            for (int c = 0; c < H; c += 4) wasm_v128_store(dst + c, gelu_f32x4(wasm_v128_load(dst + c)));
+#else
+            for (int c = 0; c < H; ++c) dst[c] = 0.5f * dst[c] * std::erfc(-dst[c] * 0.7071067811865475f);
+#endif
+        };
+
+        const int nT = std::max(1, std::min(opt.num_threads, S));
+        #pragma omp parallel for num_threads(nT)
+        for (int t = 0; t < nT; ++t) {
+            const int y0 = (t * S) / nT;
+            const int y1 = ((t + 1) * S) / nT;
+            if (y0 >= y1) continue;
+            const size_t row_elems = size_t(S) * size_t(H);
+            std::vector<float> ring(3u * row_elems);
+            std::vector<float> mid(4u * size_t(H));
+            auto row_buf = [&](int y) -> float* { return ring.data() + size_t(y % 3) * row_elems; };
+            if (y0 > 0) {
+                gemm_row(in_ptr + size_t(y0 - 1) * S * C, nullptr, row_buf(y0 - 1), S, C, H, wup, bup);
+            }
+            gemm_row(in_ptr + size_t(y0) * S * C, nullptr, row_buf(y0), S, C, H, wup, bup);
+            for (int y = y0; y < y1; ++y) {
+                if (y + 1 < S) {
+                    gemm_row(in_ptr + size_t(y + 1) * S * C, nullptr, row_buf(y + 1), S, C, H, wup, bup);
+                }
+                const float* r_top = (y > 0) ? row_buf(y - 1) : nullptr;
+                const float* r_mid = row_buf(y);
+                const float* r_bot = (y + 1 < S) ? row_buf(y + 1) : nullptr;
+                for (int x = 0; x < S; x += 4) {
+                    const int np = std::min(4, S - x);
+                    for (int p = 0; p < np; ++p) {
+                        dw_gelu_pixel(r_top, r_mid, r_bot, x + p, mid.data() + size_t(p) * H);
+                    }
+                    const size_t off = (size_t(y) * size_t(S) + size_t(x)) * size_t(C);
+                    gemm_row(mid.data(), res_ptr + off, out_ptr + off, np, H, C, wdn, bdn);
+                }
+            }
+        }
+        return 0;
+    }
+
+private:
+#ifdef __AVX2__
+    static constexpr int kNB = 16;
+#else
+    static constexpr int kNB = 8;
+#endif
+    int c_in_ = 32;
+    int c_hid_ = 128;
+    int side_ = 112;
+    std::vector<float> w_up_p_;
+    ncnn::Mat b_up_;
+    std::vector<float> w_dw_t_;
+    ncnn::Mat b_dw_;
+    std::vector<float> w_down_p_;
+    ncnn::Mat b_down_;
+};
+DEFINE_LAYER_CREATOR(MixFFN_HWC)

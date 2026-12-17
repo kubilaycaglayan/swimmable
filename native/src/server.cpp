@@ -37,7 +37,12 @@ void verify(const std::filesystem::path& directory) {
     auto manifest=json::parse(source);
     if(manifest.at("schema_version")!=1 || manifest.at("models").size()!=2)
         throw std::runtime_error("manifest_invalid");
-    const std::array<std::array<std::array<const char*,3>,2>,2> pinned_sets{{
+    const std::array<std::array<std::array<const char*,3>,2>,3> pinned_sets{{
+        // pinned-002-fp16 (P31 MixFFN_HWC fused FP16)
+        {{
+            {"a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4", "aecabdebe5e266ce9cacd3afc3f503b641cf13ed35789529cfd0545d9a0f0656", "61fad07b19d648acfc8278c2b9d02ad68ebb5b6ab9f7313ae1d1fa768d659a8b"},
+            {"96410800203e3f19b7dab26980ea6413f6f9369bb868e23bfa7f14eca6681fda", "423a2b93c992409ef231374cfd58a048bebbec9e8e236fedfca03832d5ae414c", "0a00a08b8888f889947a1707fa1ebeaf520132a850b8ebc7a448f764683ca54e"}
+        }},
         // pinned-002-fp16 (fused FP16)
         {{
             {"a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4", "aecabdebe5e266ce9cacd3afc3f503b641cf13ed35789529cfd0545d9a0f0656", "61fad07b19d648acfc8278c2b9d02ad68ebb5b6ab9f7313ae1d1fa768d659a8b"},
