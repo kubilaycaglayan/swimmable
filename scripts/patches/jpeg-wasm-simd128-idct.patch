@@ -1,0 +1,199 @@
+--- a/src/jidctint.c
++++ b/src/jidctint.c
+@@ -54,6 +54,9 @@
+ #include "jinclude.h"
+ #include "jpeglib.h"
+ #include "jdct.h"               /* Private declarations for DCT subsystem */
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+ 
+ #ifdef DCT_ISLOW_SUPPORTED
+ 
+@@ -174,6 +177,186 @@
+                  JCOEFPTR coef_block, _JSAMPARRAY output_buf,
+                  JDIMENSION output_col)
+ {
++#if defined(__wasm_simd128__) && BITS_IN_JSAMPLE == 8 && CONST_BITS == 13 && PASS1_BITS == 2 && !defined(WITH_SIMD)
++  {
++    const JCOEFPTR inptr = coef_block;
++    const ISLOW_MULT_TYPE *quantptr = (const ISLOW_MULT_TYPE *)compptr->dct_table;
++    v128_t col_lo[8], col_hi[8];
++
++    const v128_t c_0_298 = wasm_i32x4_splat(2446);
++    const v128_t c_0_390 = wasm_i32x4_splat(-3196);
++    const v128_t c_0_541 = wasm_i32x4_splat(4433);
++    const v128_t c_0_765 = wasm_i32x4_splat(6270);
++    const v128_t c_0_899 = wasm_i32x4_splat(-7373);
++    const v128_t c_1_175 = wasm_i32x4_splat(9633);
++    const v128_t c_1_501 = wasm_i32x4_splat(12299);
++    const v128_t c_1_847 = wasm_i32x4_splat(-15137);
++    const v128_t c_1_961 = wasm_i32x4_splat(-16069);
++    const v128_t c_2_053 = wasm_i32x4_splat(16819);
++    const v128_t c_2_562 = wasm_i32x4_splat(-20995);
++    const v128_t c_3_072 = wasm_i32x4_splat(25172);
++    const v128_t round1  = wasm_i32x4_splat(1 << (CONST_BITS - PASS1_BITS - 1));
++    const v128_t round2  = wasm_i32x4_splat(1 << (CONST_BITS + PASS1_BITS + 2));
++    const v128_t v128_bias = wasm_i32x4_splat(128);
++
++#define SWM_TRANSPOSE4X4(a, b, c, d) do { \
++      v128_t _t0 = wasm_i32x4_shuffle((a), (b), 0, 4, 1, 5); \
++      v128_t _t1 = wasm_i32x4_shuffle((c), (d), 0, 4, 1, 5); \
++      v128_t _t2 = wasm_i32x4_shuffle((a), (b), 2, 6, 3, 7); \
++      v128_t _t3 = wasm_i32x4_shuffle((c), (d), 2, 6, 3, 7); \
++      (a) = wasm_i32x4_shuffle(_t0, _t1, 0, 1, 4, 5); \
++      (b) = wasm_i32x4_shuffle(_t0, _t1, 2, 3, 6, 7); \
++      (c) = wasm_i32x4_shuffle(_t2, _t3, 0, 1, 4, 5); \
++      (d) = wasm_i32x4_shuffle(_t2, _t3, 2, 3, 6, 7); \
++    } while (0)
++
++    /* Pass 1: columns (2 halves of 4 columns each) */
++    for (int half = 0; half < 2; ++half) {
++      const int off = half * 4;
++      v128_t c0 = wasm_i32x4_load16x4(inptr + 0 * 8 + off);
++      v128_t c1 = wasm_i32x4_load16x4(inptr + 1 * 8 + off);
++      v128_t c2 = wasm_i32x4_load16x4(inptr + 2 * 8 + off);
++      v128_t c3 = wasm_i32x4_load16x4(inptr + 3 * 8 + off);
++      v128_t c4 = wasm_i32x4_load16x4(inptr + 4 * 8 + off);
++      v128_t c5 = wasm_i32x4_load16x4(inptr + 5 * 8 + off);
++      v128_t c6 = wasm_i32x4_load16x4(inptr + 6 * 8 + off);
++      v128_t c7 = wasm_i32x4_load16x4(inptr + 7 * 8 + off);
++
++      v128_t ac_or = wasm_v128_or(
++          wasm_v128_or(wasm_v128_or(c1, c2), wasm_v128_or(c3, c4)),
++          wasm_v128_or(wasm_v128_or(c5, c6), c7));
++
++      v128_t w0, w1, w2, w3, w4, w5, w6, w7;
++      if (!wasm_v128_any_true(ac_or)) {
++        v128_t q0 = wasm_v128_load(quantptr + 0 * 8 + off);
++        v128_t dc = wasm_i32x4_shl(wasm_i32x4_mul(c0, q0), PASS1_BITS);
++        w0 = w1 = w2 = w3 = w4 = w5 = w6 = w7 = dc;
++      } else {
++        v128_t d0 = wasm_i32x4_mul(c0, wasm_v128_load(quantptr + 0 * 8 + off));
++        v128_t d1 = wasm_i32x4_mul(c1, wasm_v128_load(quantptr + 1 * 8 + off));
++        v128_t d2 = wasm_i32x4_mul(c2, wasm_v128_load(quantptr + 2 * 8 + off));
++        v128_t d3 = wasm_i32x4_mul(c3, wasm_v128_load(quantptr + 3 * 8 + off));
++        v128_t d4 = wasm_i32x4_mul(c4, wasm_v128_load(quantptr + 4 * 8 + off));
++        v128_t d5 = wasm_i32x4_mul(c5, wasm_v128_load(quantptr + 5 * 8 + off));
++        v128_t d6 = wasm_i32x4_mul(c6, wasm_v128_load(quantptr + 6 * 8 + off));
++        v128_t d7 = wasm_i32x4_mul(c7, wasm_v128_load(quantptr + 7 * 8 + off));
++
++        v128_t z1 = wasm_i32x4_mul(wasm_i32x4_add(d2, d6), c_0_541);
++        v128_t tmp2 = wasm_i32x4_add(z1, wasm_i32x4_mul(d6, c_1_847));
++        v128_t tmp3 = wasm_i32x4_add(z1, wasm_i32x4_mul(d2, c_0_765));
++
++        v128_t tmp0 = wasm_i32x4_shl(wasm_i32x4_add(d0, d4), CONST_BITS);
++        v128_t tmp1 = wasm_i32x4_shl(wasm_i32x4_sub(d0, d4), CONST_BITS);
++
++        v128_t tmp10 = wasm_i32x4_add(tmp0, tmp3);
++        v128_t tmp13 = wasm_i32x4_sub(tmp0, tmp3);
++        v128_t tmp11 = wasm_i32x4_add(tmp1, tmp2);
++        v128_t tmp12 = wasm_i32x4_sub(tmp1, tmp2);
++
++        v128_t o_z1 = wasm_i32x4_add(d7, d1);
++        v128_t o_z2 = wasm_i32x4_add(d5, d3);
++        v128_t o_z3 = wasm_i32x4_add(d7, d3);
++        v128_t o_z4 = wasm_i32x4_add(d5, d1);
++        v128_t o_z5 = wasm_i32x4_mul(wasm_i32x4_add(o_z3, o_z4), c_1_175);
++
++        v128_t o0 = wasm_i32x4_mul(d7, c_0_298);
++        v128_t o1 = wasm_i32x4_mul(d5, c_2_053);
++        v128_t o2 = wasm_i32x4_mul(d3, c_3_072);
++        v128_t o3 = wasm_i32x4_mul(d1, c_1_501);
++        o_z1 = wasm_i32x4_mul(o_z1, c_0_899);
++        o_z2 = wasm_i32x4_mul(o_z2, c_2_562);
++        o_z3 = wasm_i32x4_add(wasm_i32x4_mul(o_z3, c_1_961), o_z5);
++        o_z4 = wasm_i32x4_add(wasm_i32x4_mul(o_z4, c_0_390), o_z5);
++
++        o0 = wasm_i32x4_add(o0, wasm_i32x4_add(o_z1, o_z3));
++        o1 = wasm_i32x4_add(o1, wasm_i32x4_add(o_z2, o_z4));
++        o2 = wasm_i32x4_add(o2, wasm_i32x4_add(o_z2, o_z3));
++        o3 = wasm_i32x4_add(o3, wasm_i32x4_add(o_z1, o_z4));
++
++        w0 = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(tmp10, o3), round1), CONST_BITS - PASS1_BITS);
++        w7 = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(tmp10, o3), round1), CONST_BITS - PASS1_BITS);
++        w1 = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(tmp11, o2), round1), CONST_BITS - PASS1_BITS);
++        w6 = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(tmp11, o2), round1), CONST_BITS - PASS1_BITS);
++        w2 = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(tmp12, o1), round1), CONST_BITS - PASS1_BITS);
++        w5 = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(tmp12, o1), round1), CONST_BITS - PASS1_BITS);
++        w3 = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(tmp13, o0), round1), CONST_BITS - PASS1_BITS);
++        w4 = wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(tmp13, o0), round1), CONST_BITS - PASS1_BITS);
++      }
++
++      SWM_TRANSPOSE4X4(w0, w1, w2, w3);
++      SWM_TRANSPOSE4X4(w4, w5, w6, w7);
++      col_lo[off + 0] = w0;
++      col_lo[off + 1] = w1;
++      col_lo[off + 2] = w2;
++      col_lo[off + 3] = w3;
++      col_hi[off + 0] = w4;
++      col_hi[off + 1] = w5;
++      col_hi[off + 2] = w6;
++      col_hi[off + 3] = w7;
++    }
++
++    /* Pass 2: rows (2 halves of 4 rows each) */
++    for (int half = 0; half < 2; ++half) {
++      const v128_t *cols = (half == 0) ? col_lo : col_hi;
++      v128_t d0 = cols[0], d1 = cols[1], d2 = cols[2], d3 = cols[3];
++      v128_t d4 = cols[4], d5 = cols[5], d6 = cols[6], d7 = cols[7];
++
++      v128_t z1 = wasm_i32x4_mul(wasm_i32x4_add(d2, d6), c_0_541);
++      v128_t tmp2 = wasm_i32x4_add(z1, wasm_i32x4_mul(d6, c_1_847));
++      v128_t tmp3 = wasm_i32x4_add(z1, wasm_i32x4_mul(d2, c_0_765));
++
++      v128_t tmp0 = wasm_i32x4_shl(wasm_i32x4_add(d0, d4), CONST_BITS);
++      v128_t tmp1 = wasm_i32x4_shl(wasm_i32x4_sub(d0, d4), CONST_BITS);
++
++      v128_t tmp10 = wasm_i32x4_add(tmp0, tmp3);
++      v128_t tmp13 = wasm_i32x4_sub(tmp0, tmp3);
++      v128_t tmp11 = wasm_i32x4_add(tmp1, tmp2);
++      v128_t tmp12 = wasm_i32x4_sub(tmp1, tmp2);
++
++      v128_t o_z1 = wasm_i32x4_add(d7, d1);
++      v128_t o_z2 = wasm_i32x4_add(d5, d3);
++      v128_t o_z3 = wasm_i32x4_add(d7, d3);
++      v128_t o_z4 = wasm_i32x4_add(d5, d1);
++      v128_t o_z5 = wasm_i32x4_mul(wasm_i32x4_add(o_z3, o_z4), c_1_175);
++
++      v128_t o0 = wasm_i32x4_mul(d7, c_0_298);
++      v128_t o1 = wasm_i32x4_mul(d5, c_2_053);
++      v128_t o2 = wasm_i32x4_mul(d3, c_3_072);
++      v128_t o3 = wasm_i32x4_mul(d1, c_1_501);
++      o_z1 = wasm_i32x4_mul(o_z1, c_0_899);
++      o_z2 = wasm_i32x4_mul(o_z2, c_2_562);
++      o_z3 = wasm_i32x4_add(wasm_i32x4_mul(o_z3, c_1_961), o_z5);
++      o_z4 = wasm_i32x4_add(wasm_i32x4_mul(o_z4, c_0_390), o_z5);
++
++      o0 = wasm_i32x4_add(o0, wasm_i32x4_add(o_z1, o_z3));
++      o1 = wasm_i32x4_add(o1, wasm_i32x4_add(o_z2, o_z4));
++      o2 = wasm_i32x4_add(o2, wasm_i32x4_add(o_z2, o_z3));
++      o3 = wasm_i32x4_add(o3, wasm_i32x4_add(o_z1, o_z4));
++
++      v128_t r0 = wasm_i32x4_add(wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(tmp10, o3), round2), CONST_BITS + PASS1_BITS + 3), v128_bias);
++      v128_t r7 = wasm_i32x4_add(wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(tmp10, o3), round2), CONST_BITS + PASS1_BITS + 3), v128_bias);
++      v128_t r1 = wasm_i32x4_add(wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(tmp11, o2), round2), CONST_BITS + PASS1_BITS + 3), v128_bias);
++      v128_t r6 = wasm_i32x4_add(wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(tmp11, o2), round2), CONST_BITS + PASS1_BITS + 3), v128_bias);
++      v128_t r2 = wasm_i32x4_add(wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(tmp12, o1), round2), CONST_BITS + PASS1_BITS + 3), v128_bias);
++      v128_t r5 = wasm_i32x4_add(wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(tmp12, o1), round2), CONST_BITS + PASS1_BITS + 3), v128_bias);
++      v128_t r3 = wasm_i32x4_add(wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(tmp13, o0), round2), CONST_BITS + PASS1_BITS + 3), v128_bias);
++      v128_t r4 = wasm_i32x4_add(wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_sub(tmp13, o0), round2), CONST_BITS + PASS1_BITS + 3), v128_bias);
++
++      SWM_TRANSPOSE4X4(r0, r1, r2, r3);
++      SWM_TRANSPOSE4X4(r4, r5, r6, r7);
++
++      const int rb = half * 4;
++      v128_t row0 = wasm_u8x16_narrow_i16x8(wasm_i16x8_narrow_i32x4(r0, r4), wasm_i16x8_narrow_i32x4(r1, r5));
++      v128_t row2 = wasm_u8x16_narrow_i16x8(wasm_i16x8_narrow_i32x4(r2, r6), wasm_i16x8_narrow_i32x4(r3, r7));
++      wasm_v128_store64_lane(output_buf[rb + 0] + output_col, row0, 0);
++      wasm_v128_store64_lane(output_buf[rb + 1] + output_col, row0, 1);
++      wasm_v128_store64_lane(output_buf[rb + 2] + output_col, row2, 0);
++      wasm_v128_store64_lane(output_buf[rb + 3] + output_col, row2, 1);
++    }
++#undef SWM_TRANSPOSE4X4
++    return;
++  }
++#endif
+   JLONG tmp0, tmp1, tmp2, tmp3;
+   JLONG tmp10, tmp11, tmp12, tmp13;
+   JLONG z1, z2, z3, z4, z5;
