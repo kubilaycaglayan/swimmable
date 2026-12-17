@@ -19,7 +19,7 @@ template<class T> struct UninitializedPixelAllocator : std::allocator<T> {
 template<class T,class U> bool operator==(const UninitializedPixelAllocator<T>&,const UninitializedPixelAllocator<U>&) { return true; }
 template<class T,class U> bool operator!=(const UninitializedPixelAllocator<T>&,const UninitializedPixelAllocator<U>&) { return false; }
 using PixelBuffer=std::vector<uint8_t,UninitializedPixelAllocator<uint8_t>>;
-struct Image { int width=0,height=0; PixelBuffer pixels; };
+struct Image { int width=0,height=0; PixelBuffer pixels; std::vector<uint8_t> seg448; };
 void write_mask_png(const uint8_t* pixels, int size, const std::string& path);
 void encode_jpeg_region(const Image& image, int x, int y, int width, int height, const std::string& path, bool subsample=true);
 void encode_jpeg(const Image& image, const std::string& path, bool subsample=false);

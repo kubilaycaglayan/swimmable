@@ -22,6 +22,10 @@ ncnn::Mat normalize(const uint8_t* pixels,int width,int height) {
 }
 }
 ncnn::Mat segmentation_tensor(const Image& image) {
+    if(image.seg448.size()==448u*448u*3u) {
+        SWIM_PROFILE("segmentation_normalize");
+        return normalize(image.seg448.data(),448,448);
+    }
     cv::Mat resized;
     { SWIM_PROFILE("segmentation_resize"); cv::resize(view(image),resized,{448,448},0,0,std::max(image.width,image.height)>448 ? cv::INTER_AREA:cv::INTER_LINEAR_EXACT); }
     { SWIM_PROFILE("segmentation_normalize"); return normalize(resized.ptr<uint8_t>(),448,448); }

@@ -9,9 +9,81 @@
 #include <mutex>
 #include <stdexcept>
 #include <algorithm>
+#include <cmath>
 #include <thread>
 namespace swimmable {
 namespace {
+struct AreaSpan {
+    int s_left;
+    float w_left;
+    int s_start;
+    int s_end;
+    float w_mid;
+    int s_right;
+    float w_right;
+};
+struct RowTarget {
+    int count=0;
+    int d[2]={0,0};
+    float w[2]={0.f,0.f};
+};
+void build_area_spans(int ssize,int dsize,bool flip,std::vector<AreaSpan>& spans) {
+    spans.resize(size_t(dsize));
+    const double scale=double(ssize)/double(dsize);
+    for(int d=0;d<dsize;++d) {
+        const double fs1=d*scale;
+        const double fs2=fs1+scale;
+        const double cell_width=std::min(scale,ssize-fs1);
+        int s1=int(std::ceil(fs1));
+        int s2=int(std::floor(fs2));
+        s2=std::min(s2,ssize-1);
+        s1=std::min(s1,s2);
+        AreaSpan sp{-1,0.f,s1,s2,float(1.0/cell_width),-1,0.f};
+        if(s1-fs1>1e-3) { sp.s_left=s1-1; sp.w_left=float((s1-fs1)/cell_width); }
+        if(fs2-s2>1e-3) { sp.s_right=s2; sp.w_right=float(std::min(std::min(fs2-s2,1.0),cell_width)/cell_width); }
+        if(flip) {
+            const int orig_start=sp.s_start,orig_end=sp.s_end;
+            sp.s_start=ssize-orig_end; sp.s_end=ssize-orig_start;
+            if(sp.s_left>=0) sp.s_left=ssize-1-sp.s_left;
+            if(sp.s_right>=0) sp.s_right=ssize-1-sp.s_right;
+        }
+        spans[d]=sp;
+    }
+}
+void build_row_targets(int ssize,int dsize,std::vector<RowTarget>& targets) {
+    targets.assign(size_t(ssize),RowTarget{});
+    const double scale=double(ssize)/double(dsize);
+    auto add_target=[&](int s,int d,float w) {
+        RowTarget& rt=targets[size_t(s)];
+        if(rt.count<2) { rt.d[rt.count]=d; rt.w[rt.count]=w; ++rt.count; }
+    };
+    for(int d=0;d<dsize;++d) {
+        const double fs1=d*scale;
+        const double fs2=fs1+scale;
+        const double cell_width=std::min(scale,ssize-fs1);
+        int s1=int(std::ceil(fs1));
+        int s2=int(std::floor(fs2));
+        s2=std::min(s2,ssize-1);
+        s1=std::min(s1,s2);
+        if(s1-fs1>1e-3) add_target(s1-1,d,float((s1-fs1)/cell_width));
+        const float w_mid=float(1.0/cell_width);
+        for(int s=s1;s<s2;++s) add_target(s,d,w_mid);
+        if(fs2-s2>1e-3) add_target(s2,d,float(std::min(std::min(fs2-s2,1.0),cell_width)/cell_width));
+    }
+}
+inline void decimate_row_rgb(const uint8_t* srow,const AreaSpan* spans,int dsize,float* buf) {
+    for(int d=0;d<dsize;++d) {
+        const AreaSpan& sp=spans[d];
+        int r=0,g=0,b=0;
+        const uint8_t* p=srow+size_t(sp.s_start)*3;
+        for(int s=sp.s_start;s<sp.s_end;++s,p+=3) { r+=p[0]; g+=p[1]; b+=p[2]; }
+        float fr=float(r)*sp.w_mid,fg=float(g)*sp.w_mid,fb=float(b)*sp.w_mid;
+        if(sp.s_left>=0) { const uint8_t* pl=srow+size_t(sp.s_left)*3; fr+=float(pl[0])*sp.w_left; fg+=float(pl[1])*sp.w_left; fb+=float(pl[2])*sp.w_left; }
+        if(sp.s_right>=0) { const uint8_t* pr=srow+size_t(sp.s_right)*3; fr+=float(pr[0])*sp.w_right; fg+=float(pr[1])*sp.w_right; fb+=float(pr[2])*sp.w_right; }
+        buf[d*3+0]=fr; buf[d*3+1]=fg; buf[d*3+2]=fb;
+    }
+}
+inline uint8_t sat_u8(int v) { return v<0 ? 0 : (v>255 ? 255 : uint8_t(v)); }
 struct Error { jpeg_error_mgr base; std::jmp_buf jump; char message[JMSG_LENGTH_MAX]; };
 void fail(j_common_ptr context) {
     auto* error=reinterpret_cast<Error*>(context->err);
@@ -74,6 +146,45 @@ Image decode_jpeg(const std::string& path) {
     const size_t src_row_bytes=size_t(w)*comps;
     const size_t dst_row_bytes=size_t(result.width)*3;
     const bool use_pipeline=(orient>=5 && h>tile_rows);
+    const bool stream_seg=(!cmyk && w>448 && h>448 && (orient==1 || orient==4 || orient>=5));
+    std::vector<AreaSpan> seg_spans;
+    std::vector<RowTarget> seg_targets;
+    std::vector<float> seg_accum;
+    std::vector<float> seg_tmp;
+    if(stream_seg) {
+        const bool flip_span=(orient>=5) ? (orient==7 || orient==8) : false;
+        build_area_spans(w,448,flip_span,seg_spans);
+        build_row_targets(h,448,seg_targets);
+        seg_accum.assign(448u*448u*3u,0.f);
+        seg_tmp.resize(448u*3u);
+    }
+    auto accum_seg_rows=[&](const uint8_t* base,size_t stride,int first,int count,bool transposed,bool reverse_src_y) {
+        for(int i=0;i<count;++i) {
+            const int src_y=first+i;
+            const int mapped_y=reverse_src_y ? (h-1-src_y) : src_y;
+            const RowTarget& rt=seg_targets[size_t(mapped_y)];
+            if(rt.count==0) continue;
+            decimate_row_rgb(base+size_t(i)*stride,seg_spans.data(),448,seg_tmp.data());
+            if(!transposed) {
+                for(int k=0;k<rt.count;++k) {
+                    float* dst=seg_accum.data()+size_t(rt.d[k])*448u*3u;
+                    const float beta=rt.w[k];
+                    for(int j=0;j<448*3;++j) dst[j]+=seg_tmp[j]*beta;
+                }
+            } else {
+                for(int k=0;k<rt.count;++k) {
+                    const int dx=rt.d[k];
+                    const float beta=rt.w[k];
+                    for(int dy=0;dy<448;++dy) {
+                        float* dst=seg_accum.data()+(size_t(dy)*448u+size_t(dx))*3u;
+                        dst[0]+=seg_tmp[dy*3+0]*beta;
+                        dst[1]+=seg_tmp[dy*3+1]*beta;
+                        dst[2]+=seg_tmp[dy*3+2]*beta;
+                    }
+                }
+            }
+        }
+    };
     { SWIM_PROFILE("jpeg_rgb_allocate");
       result.pixels.resize(size_t(w)*h*3);
       if(orient>=5) {
@@ -127,6 +238,7 @@ Image decode_jpeg(const std::string& path) {
                         f=worker.first[idx]; cnt=worker.count[idx];
                     }
                     transpose_tile(tiles[idx].data(),f,cnt);
+                    if(stream_seg) accum_seg_rows(tiles[idx].data(),src_row_bytes,f,cnt,true,reverse_x);
                     {
                         std::lock_guard<std::mutex> lock(worker.mu);
                         worker.busy[idx]=false;
@@ -164,25 +276,69 @@ Image decode_jpeg(const std::string& path) {
                 int read=0;
                 while(read<count) read+=jpeg_read_scanlines(&decoder,ptrs+read,count-read);
                 transpose_tile(tiles[0].data(),first,count);
+                if(stream_seg) accum_seg_rows(tiles[0].data(),src_row_bytes,first,count,true,reverse_x);
             }
         }
-    } else if(!cmyk && orient==1) {
+    } else if(!cmyk && (orient==1 || orient==4)) {
         JSAMPROW ptrs[tile_rows];
-        while(decoder.output_scanline<decoder.output_height) {
-            const int first=decoder.output_scanline;
-            const int count=std::min(tile_rows,h-first);
-            for(int y=0;y<count;++y) ptrs[y]=result.pixels.data()+size_t(first+y)*dst_row_bytes;
-            int read=0;
-            while(read<count) read+=jpeg_read_scanlines(&decoder,ptrs+read,count-read);
-        }
-    } else if(!cmyk && orient==4) {
-        JSAMPROW ptrs[tile_rows];
-        while(decoder.output_scanline<decoder.output_height) {
-            const int first=decoder.output_scanline;
-            const int count=std::min(tile_rows,h-first);
-            for(int y=0;y<count;++y) ptrs[y]=result.pixels.data()+size_t(h-1-(first+y))*dst_row_bytes;
-            int read=0;
-            while(read<count) read+=jpeg_read_scanlines(&decoder,ptrs+read,count-read);
+        const bool flip_y=(orient==4);
+        if(stream_seg && h>tile_rows) {
+            worker.thread=std::thread([&]() {
+                int idx=0;
+                for(;;) {
+                    int f=0,cnt=0;
+                    {
+                        std::unique_lock<std::mutex> lock(worker.mu);
+                        worker.cv_work.wait(lock,[&]{ return worker.busy[idx] || worker.stop; });
+                        if(!worker.busy[idx]) break;
+                        f=worker.first[idx]; cnt=worker.count[idx];
+                    }
+                    if(!flip_y) {
+                        accum_seg_rows(result.pixels.data()+size_t(f)*dst_row_bytes,dst_row_bytes,f,cnt,false,false);
+                    } else {
+                        for(int i=0;i<cnt;++i) {
+                            const int src_y=f+i;
+                            const uint8_t* row_ptr=result.pixels.data()+size_t(h-1-src_y)*dst_row_bytes;
+                            accum_seg_rows(row_ptr,dst_row_bytes,src_y,1,false,true);
+                        }
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(worker.mu);
+                        worker.busy[idx]=false;
+                    }
+                    worker.cv_done.notify_one();
+                    idx^=1;
+                }
+            });
+            int buf=0;
+            while(decoder.output_scanline<decoder.output_height) {
+                {
+                    std::unique_lock<std::mutex> lock(worker.mu);
+                    worker.cv_done.wait(lock,[&]{ return !worker.busy[buf]; });
+                }
+                const int first=decoder.output_scanline;
+                const int count=std::min(tile_rows,h-first);
+                for(int y=0;y<count;++y) ptrs[y]=result.pixels.data()+size_t(flip_y ? (h-1-(first+y)) : (first+y))*dst_row_bytes;
+                int read=0;
+                while(read<count) read+=jpeg_read_scanlines(&decoder,ptrs+read,count-read);
+                {
+                    std::lock_guard<std::mutex> lock(worker.mu);
+                    worker.first[buf]=first;
+                    worker.count[buf]=count;
+                    worker.busy[buf]=true;
+                }
+                worker.cv_work.notify_one();
+                buf^=1;
+            }
+            worker.shutdown();
+        } else {
+            while(decoder.output_scanline<decoder.output_height) {
+                const int first=decoder.output_scanline;
+                const int count=std::min(tile_rows,h-first);
+                for(int y=0;y<count;++y) ptrs[y]=result.pixels.data()+size_t(flip_y ? (h-1-(first+y)) : (first+y))*dst_row_bytes;
+                int read=0;
+                while(read<count) read+=jpeg_read_scanlines(&decoder,ptrs+read,count-read);
+            }
         }
     } else {
         while(decoder.output_scanline<decoder.output_height) {
@@ -209,6 +365,10 @@ Image decode_jpeg(const std::string& path) {
     }
     }
     { SWIM_PROFILE("jpeg_finish_decompress"); jpeg_finish_decompress(&decoder);jpeg_destroy_decompress(&decoder);std::fclose(file); }
+    if(stream_seg && !seg_accum.empty()) {
+        result.seg448.resize(448u*448u*3u);
+        for(size_t i=0;i<448u*448u*3u;++i) result.seg448[i]=sat_u8(int(std::lrintf(seg_accum[i])));
+    }
     return result;
 }
 void encode_jpeg_region(const Image& image,int x,int y,int width,int height,const std::string& path,bool subsample) {
