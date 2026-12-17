@@ -27,9 +27,31 @@ const HEIC_W = 3024;
 const HEIC_H = 4032;
 const HEIC_CAP_W = 640;
 const HEIC_CAP_H = 853;
+const REAL_720_W = 720;
+const REAL_720_H = 1280;
+const JIT_448 = 448;
+
+function resizeRgbToRgba(rgb, srcW, srcH, dstW, dstH) {
+  const out = new Uint8Array(dstW * dstH * 4);
+  for (let y = 0; y < dstH; y++) {
+    const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / dstH));
+    for (let x = 0; x < dstW; x++) {
+      const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / dstW));
+      const si = (sy * srcW + sx) * 3;
+      const di = (y * dstW + x) * 4;
+      out[di] = rgb[si];
+      out[di + 1] = rgb[si + 1];
+      out[di + 2] = rgb[si + 2];
+      out[di + 3] = 255;
+    }
+  }
+  return out;
+}
 
 let heicRgbaFull = null;
 let heicRgba640 = null;
+let realWater720 = null;
+let realWater448 = null;
 if (!skipHeic && fs.existsSync(HEIC_REF_PATH)) {
   const rgb = fs.readFileSync(HEIC_REF_PATH);
   if (rgb.byteLength === HEIC_W * HEIC_H * 3) {
@@ -40,19 +62,9 @@ if (!skipHeic && fs.existsSync(HEIC_REF_PATH)) {
       heicRgbaFull[j + 2] = rgb[i + 2];
       heicRgbaFull[j + 3] = 255;
     }
-    heicRgba640 = new Uint8Array(HEIC_CAP_W * HEIC_CAP_H * 4);
-    for (let y = 0; y < HEIC_CAP_H; y++) {
-      const sy = Math.min(HEIC_H - 1, Math.floor(((y + 0.5) * HEIC_H) / HEIC_CAP_H));
-      for (let x = 0; x < HEIC_CAP_W; x++) {
-        const sx = Math.min(HEIC_W - 1, Math.floor(((x + 0.5) * HEIC_W) / HEIC_CAP_W));
-        const si = (sy * HEIC_W + sx) * 3;
-        const di = (y * HEIC_CAP_W + x) * 4;
-        heicRgba640[di] = rgb[si];
-        heicRgba640[di + 1] = rgb[si + 1];
-        heicRgba640[di + 2] = rgb[si + 2];
-        heicRgba640[di + 3] = 255;
-      }
-    }
+    heicRgba640 = resizeRgbToRgba(rgb, HEIC_W, HEIC_H, HEIC_CAP_W, HEIC_CAP_H);
+    realWater720 = resizeRgbToRgba(rgb, HEIC_W, HEIC_H, REAL_720_W, REAL_720_H);
+    realWater448 = resizeRgbToRgba(rgb, HEIC_W, HEIC_H, JIT_448, JIT_448);
   }
 }
 
@@ -149,8 +161,47 @@ async function runRgbaBench(variant, numThreads, useFp16, rgba, w, h, iters) {
   };
 }
 
+async function runLiveJitBench(variant, numThreads, useFp16, rgba448) {
+  const inst = await initModule(variant, numThreads, useFp16);
+  const ptr = copyBuf(inst.mod, rgba448);
+  const keyTimes = [];
+  const trackTimes = [];
+  const heaps = [];
+  let lastScore = null;
+  // 2 cycles of 1 keyframe + 2 tracked frames (warm + steady)
+  for (let c = 0; c < 2; c++) {
+    for (let f = 0; f < 3; f++) {
+      const flags = f === 0 ? 2 : 6;
+      const rc = inst.mod._swm_predict_rgba(ptr, JIT_448, JIT_448, flags);
+      if (rc !== 0) {
+        inst.mod._free(ptr);
+        throw new Error(`swm_predict_rgba live_jit(${variant}) failed: ${inst.mod.UTF8ToString(inst.mod._swm_error_ptr())}`);
+      }
+      const res = JSON.parse(inst.mod.UTF8ToString(inst.mod._swm_result_ptr()));
+      const st = JSON.parse(inst.mod.UTF8ToString(inst.mod._swm_get_memory_stats()));
+      heaps.push(st.wasm_heap_bytes);
+      if (f === 0) keyTimes.push(res.timings.total_ms);
+      else trackTimes.push(res.timings.total_ms);
+      lastScore = res.score;
+    }
+  }
+  inst.mod._free(ptr);
+  inst.mod._swm_dispose();
+  const keyMs = keyTimes[keyTimes.length - 1];
+  const trackMs = trackTimes.slice(2).reduce((a, b) => a + b, 0) / Math.max(1, trackTimes.length - 2);
+  const cadence12Ms = (keyMs + 2 * trackMs) / 3;
+  return {
+    heapMiB: mib(heaps[heaps.length - 1]),
+    heapGrowthBytes: heaps[heaps.length - 1] - heaps[0],
+    keyMs: +keyMs.toFixed(1),
+    trackMs: +trackMs.toFixed(1),
+    cadence12Ms: +cadence12Ms.toFixed(1),
+    score: lastScore,
+  };
+}
+
 async function testVariant(variant, numThreads, useFp16, iterations) {
-  // 1. Fresh instance for 720x1280 RGBA (live camera RAM profile)
+  // 1. Fresh instance for 720x1280 RGBA (synthetic no_water + real water photo)
   const rgba = new Uint8Array(720 * 1280 * 4);
   for (let i = 0; i < rgba.length; i += 4) {
     rgba[i] = 40;
@@ -159,6 +210,8 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
     rgba[i + 3] = 255;
   }
   const live = await runRgbaBench(variant, numThreads, useFp16, rgba, 720, 1280, 3);
+  const liveReal720 = realWater720 ? await runRgbaBench(variant, numThreads, useFp16, realWater720, REAL_720_W, REAL_720_H, 3) : null;
+  const liveJit448 = realWater448 ? await runLiveJitBench(variant, numThreads, useFp16, realWater448) : null;
 
   // 2. Fresh instances for decoded HEIC (3024x4032 full + 640x853 capped)
   let heicFull = null;
@@ -202,6 +255,11 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
   let maxScoreDiff = Math.abs(sampleRes.score - 0.581);
   let noWaterOk = true;
   const fixtureResults = [];
+  const jpeg13Totals = [];
+  const jpeg13Decodes = [];
+  const jpeg13SegResizes = [];
+  const jpeg13SegExtracts = [];
+  const jpeg13RegExtracts = [];
   if (!skipMulti) {
     for (const fx of PARITY_FIXTURES) {
       const buf = fs.readFileSync(path.join(root, fx.file));
@@ -212,6 +270,11 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
         throw new Error(`fixture ${fx.name} failed: ${mod.UTF8ToString(mod._swm_error_ptr())}`);
       }
       const res = JSON.parse(mod.UTF8ToString(mod._swm_result_ptr()));
+      jpeg13Totals.push(res.timings.total_ms);
+      jpeg13Decodes.push(res.timings.decode_ms);
+      jpeg13SegResizes.push(res.timings.seg_resize_ms);
+      jpeg13SegExtracts.push(res.timings.seg_extract_ms);
+      if (!fx.noWater) jpeg13RegExtracts.push(res.timings.reg_extract_ms);
       if (fx.noWater) {
         if (!res.no_water) noWaterOk = false;
         fixtureResults.push({ name: fx.name, no_water: res.no_water });
@@ -223,6 +286,7 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
       }
     }
   }
+  const avg = (arr) => (arr.length ? +(arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1) : null);
 
   const heicFullDiff = heicFull && !heicFull.noWater ? Math.abs(heicFull.score - HEIC_EXPECTED_SCORE) : null;
   const heic640Diff = heic640 && !heic640.noWater ? Math.abs(heic640.score - HEIC_EXPECTED_SCORE) : null;
@@ -244,6 +308,12 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
       readyMallocMiB: mib(readyStats.malloc_used_bytes),
       liveHeapMiB: live.heapMiB,
       liveMedianMs: live.medianMs,
+      liveReal720HeapMiB: liveReal720 ? liveReal720.heapMiB : null,
+      liveReal720Ms: liveReal720 ? liveReal720.medianMs : null,
+      liveJitHeapMiB: liveJit448 ? liveJit448.heapMiB : null,
+      liveJitKeyMs: liveJit448 ? liveJit448.keyMs : null,
+      liveJitTrackMs: liveJit448 ? liveJit448.trackMs : null,
+      liveJit12Ms: liveJit448 ? liveJit448.cadence12Ms : null,
       heicFullHeapMiB: heicFull ? heicFull.heapMiB : null,
       heicFullMs: heicFull ? heicFull.medianMs : null,
       heicFullDiff: heicFullDiff !== null ? +heicFullDiff.toFixed(6) : null,
@@ -254,6 +324,11 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
       segWsPeakMiB: mib(live.memory.seg_ws_peak_bytes || 0),
       jpegIter1HeapMiB: mib(heaps[0]),
       jpegMedianMs: +totals.slice().sort((a, b) => a - b)[Math.floor(totals.length / 2)].toFixed(1),
+      jpeg13AvgMs: avg(jpeg13Totals),
+      jpeg13DecodeMs: avg(jpeg13Decodes),
+      jpeg13SegResizeMs: avg(jpeg13SegResizes),
+      jpeg13SegMs: avg(jpeg13SegExtracts),
+      jpeg13RegMs: avg(jpeg13RegExtracts),
       heapGrowthAfterIter1Bytes: heapGrowthAfterIter1,
       mallocGrowthAfterIter1Bytes: mallocGrowthAfterIter1,
       maxScoreDiff: +maxScoreDiff.toFixed(6),
@@ -268,7 +343,7 @@ async function testVariant(variant, numThreads, useFp16, iterations) {
   if (!allowDrift && !noWaterOk) {
     throw new Error(`no_water mismatch for ${variant}: ${JSON.stringify(fixtureResults)}`);
   }
-  if (heapGrowthAfterIter1 !== 0 || live.heapGrowthBytes !== 0) {
+  if (heapGrowthAfterIter1 !== 0 || live.heapGrowthBytes !== 0 || (liveReal720 && liveReal720.heapGrowthBytes !== 0) || (liveJit448 && liveJit448.heapGrowthBytes !== 0)) {
     throw new Error(`Heap grew after iter 1 for ${variant}: jpeg=+${heapGrowthAfterIter1} live=+${live.heapGrowthBytes}`);
   }
   if (mallocGrowthAfterIter1 > 4096) {
