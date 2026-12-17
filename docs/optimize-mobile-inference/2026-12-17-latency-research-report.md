@@ -169,9 +169,84 @@ Start locally with **P1 (Native CPU Server upgrade)** and **P2 + P4 (Wasm/Server
   - **Wasm ST 1T (`rsimd`):** `liveReal720Ms` **`473.5 ms`**, `jpegIter1HeapMiB` **`85.2 MiB`** (`0 B` growth).
   - **Verification:** `node scripts/test-wasm-ncnn-parity.mjs --rsimd` and standard `simd` both passed (`maxScoreDiff = 0.003337` / `0.003746`, `noWaterOk: true`, `0 B` heap growth).
 
+### P3 — Wasm JPEG SIMD128 IDCT & Resize Optimization (`c1d3995`, `0f20844`, `frontend@4e7dc3d`, `frontend@30b2b76`)
+- **Fresh pre-P3 baseline (commit `196ecfb`, `frontend@a2cf83f`):**
+  - **Wasm ST 1T (`rsimd`):** `jpeg13AvgMs 604.9 ms` (`decode 104.9 ms`, `segResize 43.6 ms`, `seg 351.6 ms`, `reg 101.0 ms`), `jpegMedianMs 602.1 ms`, `liveReal720Ms 468.7 ms`, `liveJit12Ms 224.4 ms`, `jpegIter1HeapMiB 85.2 MiB` (`0 B` growth), `maxScoreDiff 0.003337`, `noWaterOk: true`.
+  - **Wasm MT 4T (`rsimd`):** `jpeg13AvgMs 354.1 ms` (`decode 105.3 ms`, `segResize 18.2 ms`, `seg 166.0 ms`, `reg 57.2 ms`), `jpegMedianMs 341.1 ms`, `liveReal720Ms 243.7 ms`, `liveJit12Ms 116.7 ms`, `jpegIter1HeapMiB 88.0 MiB` (`0 B` growth), `maxScoreDiff 0.003337`, `noWaterOk: true`.
+  - **OS/CPU (`rsimd` full suite):** `user 51.80s`, `sys 1.40s`, `164% CPU`, `wall 32.29s`, `96,142` voluntary ctx switches.
+  - **Native Server (`swimmable-server`, 4T, `MALLOC_ARENA_MAX=1`):** 10 JPEGs `median 137.78 ms` (`avg 136.75 ms`, `p95 141.38 ms`, `cpu 421.0 ms/req`, `307.1% CPU`, `peak VmHWM 126.1 MiB`, `maxScoreDiff 0.001407`); HEIC `281.54 ms` (`cpu 820 ms/req`, `peak VmHWM 205.0 MiB`, `maxScoreDiff 0.0`).
+- **P3a — Cache-blocked EXIF transpose (`orient >= 5`, 16×16 tiles): REJECTED (reverted).**
+  - Measured `jpeg13DecodeMs`: ST `104.9 → 107.0 ms` (+2.1 ms), MT `105.3 → 107.6 ms` (+2.3 ms). The 32-row tile (384 KB) already fits in L2 cache, and splitting 32→16 hurt write-combining.
+- **P3b — Wasm SIMD128 `jpeg_idct_islow`: ADOPTED (`c1d3995`, `frontend@4e7dc3d`).**
+  - Added register-resident 4-wide `i32x4` Loeffler 2D IDCT with 4×4 SIMD transposes and zero-AC short-circuit in [jpeg-wasm-simd128-idct.patch](../../scripts/patches/jpeg-wasm-simd128-idct.patch) (exact fixed-point constants, bit-for-bit parity).
+  - **Measured impact vs pre-P3 baseline:**
+    - **Wasm ST 1T (`rsimd`):** `jpeg13DecodeMs` **`104.9 → 86.5 ms`** (**−18.4 ms / −17.5%**), `jpeg13AvgMs` **`604.9 → 588.3 ms`**, `jpegMedianMs` **`602.1 → 584.0 ms`**, `85.2 MiB` heap (`0 B` growth), `maxScoreDiff 0.003337`.
+    - **Wasm MT 4T (`rsimd`):** `jpeg13DecodeMs` **`105.3 → 87.5 ms`** (**−17.8 ms / −16.9%**), `jpeg13AvgMs` **`354.1 → 332.2 ms`** (**−21.9 ms**), `jpegMedianMs` **`341.1 → 331.0 ms`**, `88.0 MiB` heap (`0 B` growth), `maxScoreDiff 0.003337`.
+    - **OS/CPU:** `wall 32.29 → 31.75s`, `user 51.80 → 51.89s`. Standard `simd` parity also passed (`maxScoreDiff 0.003746`).
+- **P3c — Hybrid `AreaSpan` integer-sum `resize_area_u8` (MT 4T) + L2-streaming JPEG decode resize (ST 1T): ADOPTED (`0f20844`, `frontend@30b2b76`).**
+  - Initial 1T-only streaming resize improved ST by `−16.4 ms` and cut heap by `−2.0 MiB`, but regressed MT by `+9.5 ms` because 1T streaming lost 4-core parallelism vs 4T `resize_area_u8`.
+  - Hybrid design: replaced per-pixel float `xtab` accumulation in `resize_area_u8` (`cn == 3`) with integer-sum `AreaSpan` spans across 4T in [resize_lean.cpp](../../native/src/resize_lean.cpp), and enabled L2-streaming `decode_jpeg_memory_exif_and_resize448` in [jpeg_lean.cpp](../../native/src/jpeg_lean.cpp) / [wasm_api.cpp](../../native/wasm/wasm_api.cpp) for ST builds.
+  - **Measured impact vs P3b (and cumulative vs pre-P3 baseline):**
+    - **Wasm MT 4T (`rsimd`):** `jpeg13SegResizeMs` **`17.6 → 11.0 ms`** (**−7.2 ms / −39.6%** vs baseline `18.2 ms`), `jpegMedianMs` **`331.0 → 322.8 ms`** (**−18.3 ms** cum.), `jpeg13AvgMs` **`332.2 → 329.7 ms`** (**−24.4 ms** cum.), `88.0 MiB` heap (`0 B` growth).
+    - **Wasm ST 1T (`rsimd`):** `decode+segResize` **`130.7 → 113.5 ms`** (**−35.0 ms / −23.6%** vs baseline `148.5 ms`), `jpeg13AvgMs` **`588.3 → 572.2 ms`** (**−32.7 ms** cum.), `jpegIter1HeapMiB` **`85.2 → 83.2 MiB`** (**−2.0 MiB** heap, `0 B` growth).
+    - **OS/CPU:** `user 51.80 → 50.34s` (**−1.46s**), `wall 32.29 → 31.04s`. `ctest` (`resize-parity` + `mask-layer-semantics`) 2/2 passed; both `rsimd` (`0.003337`) and `simd` (`0.003746`) parity passed.
+
+### P5 — `ncnn` `simpleomp` Hybrid Spin-Then-Sleep Barrier (`3631340`, `frontend@252393f`)
+- **Changes implemented:**
+  - Added [ncnn-simpleomp-spin-barrier.patch](../../scripts/patches/ncnn-simpleomp-spin-barrier.patch) (`__EMSCRIPTEN__` only): bounded 4,000-iter spin-then-sleep in `KMPTaskQueue::get`, `condition.broadcast()` only when `waiters > 0`, and Dekker `seq_cst` atomic finish barrier so back-to-back OpenMP layers avoid `Atomics.wait`/`Atomics.notify` while idle workers sleep at 0% CPU between frames.
+- **Measured impact vs P3c (Wasm MT 4T `rsimd`):**
+  - `jpegMedianMs` **`322.8 → 302.3 ms`** (**−20.5 ms**; **−38.8 ms** vs pre-P3 baseline `341.1 ms`)
+  - `jpeg13AvgMs` **`329.7 → 315.0 ms`** (**−14.7 ms**; **−39.1 ms** vs pre-P3 baseline `354.1 ms`)
+  - `jpeg13SegMs` **`166.4 → 157.3 ms`** (**−9.1 ms**), `jpeg13RegMs` **`57.0 → 49.9 ms`** (**−7.1 ms / −12.5%**)
+  - `liveMedianMs` **`172.7 → 154.9 ms`** (**−17.8 ms**), `liveJitTrackMs` **`62.2 → 54.3 ms`** (**−7.9 ms**), `liveJit12Ms` **`113.0 → 106.2 ms`** (**−6.8 ms**, **`9.42 FPS`**)
+  - `heic640Ms` **`239.7 → 217.7 ms`** (**−22.0 ms**), `heicFullMs` **`247.0 → 236.4 ms`** (**−10.6 ms**)
+  - **Memory / CPU / Parity:** `88.0 MiB` heap (`0 B` growth), `wall 31.04 → 30.53s`, `user 50.34 → 50.87s`, `maxScoreDiff 0.003337` (`rsimd`) / `0.003746` (`simd`), `noWaterOk: true`.
+
+### P6 — Fuse 16 `ResidualAdd + LayerNorm` (`AddLayerNorm_HWC`) in SegFormer: REJECTED (reverted)
+- **Experiment:** Implemented `AddLayerNorm_HWC` (Wasm SIMD128 + x86 AVX2/FMA) supporting 12 mid-stage 2-output (`sum`, `normed`) and 4 stage-end 1-output (`normed`) blocks, reducing `segformer_b0_step1_448.ncnn.param` from `137 → 109` layers.
+- **Measured impact (exact parity `0.003337` Wasm / `0.001407` native, but FAILED RAM guard with ~0 ms gain):**
+  - **Wasm MT 4T (`rsimd`):** `jpeg13SegMs` `157.3 → 157.5 ms` (+0.2 ms), `jpegIter1HeapMiB` **`88.0 → 94.9 MiB` (+6.9 MiB REGRESSION)**.
+  - **Wasm ST 1T (`rsimd`):** `jpeg13SegMs` `352.6 → 353.0 ms` (+0.4 ms), `jpegIter1HeapMiB` **`83.2 → 86.1 MiB` (+2.9 MiB REGRESSION)**.
+  - **Native Server:** JPEG median `137.78 → 137.18 ms` (−0.6 ms), `peak VmHWM` **`126.1 → 131.1 MiB` (+5.0 MiB REGRESSION)**.
+- **Root cause:** `ncnn`'s built-in `LayerNorm` runs `support_inplace = true` and only takes ~2–3 ms total after P5; a 2-output non-inplace fused layer holds two simultaneous `[12544, 32]` outputs alongside the two inputs, fragmenting the pool allocator. Cleanly reverted.
+
+### P7 — Native Server HEIC `ffmpegdec` + OpenMP Tuning + Compiler PGO: EVALUATED (keep defaults)
+- **P7a — `SWIMMABLE_HEIF_DECODER=ffmpeg` vs `libde265` (5 HEIC runs, exact `0.0` score diff): REJECTED as default.**
+  - `libde265`: median `285.41 ms`, `cpu 814 ms/req`, **`peak VmHWM 205.1 MiB`**.
+  - `ffmpeg`: median `277.88 ms` (−7.5 ms), `cpu 750 ms/req`, **`peak VmHWM 259.6 MiB` (+54.5 MiB RSS REGRESSION, exceeds HEIC RSS guard)**. Kept `libde265` as default (`SWIMMABLE_HEIF_DECODER=ffmpeg` remains opt-in).
+- **P7b — OpenMP env sweep (10 JPEGs, 4T): REJECTED changes (keep `libgomp` defaults).**
+  - Baseline (default): `139.06 ms` med, `435 ms` CPU/req, `126.6 MiB` Peak HWM.
+  - `OMP_PROC_BIND=close + OMP_PLACES=cores`: **`170.91 ms` med (+31.8 ms SLOWER)** due to `libgomp`/OpenCV thread contention on pinned cores.
+  - `GOMP_SPINCOUNT=300000`: `137.98 ms` med (matches `libgomp` default). `GOMP_SPINCOUNT=0`: `144.75 ms` med (+5.7 ms, −89 ms CPU/req).
+- **P7c — Compiler PGO (`-fprofile-generate` → 10 JPEGs + HEIC → `-fprofile-use` on `libncnn.a` + `swimmable-server`, 419 `.gcda` files): REJECTED (below ≥5% gate).**
+  - JPEG median `137.78 → 134.92 ms` (**−2.86 ms / −2.1%**), avg `136.75 → 139.95 ms`, `peak VmHWM 126.1 → 122.9 MiB` (−3.2 MiB), HEIC `281.54 → 283.06 ms`, exact parity (`0.001407`). Hand-written AVX2/FMA intrinsics in `ncnn` leave <2.5% headroom for PGO, not worth doubling Docker build complexity.
+
+### P8 — Training-Free `SegFormer++` (`2×2` Static Token Merging) Prototype: REJECTED
+- **Experiment:** Patched `segformer-b0-step1-448.onnx` with static `2×2` `AveragePool` token merging on Q before attention and `2×2` nearest unmerging before residual add for Stage 1 (`s1`) and Stage 1+2 (`s12`), evaluated with ORT 4T + `regressor-fast-v2.2.onnx` on 10 JPEGs.
+- **Measured impact (FAILED BOTH parity and speedup gates):**
+  - Baseline: `81.08 ms` med, `water IoU 1.0000`, `max |ΔScore| 0.0000`.
+  - `SegFormer++ s1`: `89.37 ms` med (+10.2%), `water IoU 0.99898`, **`max |ΔScore| 0.066553` (6.7× over `≤ 0.01` gate)**.
+  - `SegFormer++ s12`: `78.57 ms` med (**−3.1%**, well below ≥20% gate), `water IoU 0.99720`, **`max |ΔScore| 0.068553` (6.9× over `≤ 0.01` gate)**.
+- **Root cause:** SegFormer-B0 already uses `sr_ratio=8/4` on K/V (196 tokens), so Stage 1–2 MLP dominates compute over Q×K attention, while 1–2 px boundary shifts perturb crop selection enough to shift waviness scores by `0.067`.
+
+### P9 — Server Runtime Benchmark: `ncnn` vs `ONNX Runtime` vs `OpenVINO` (i7-8750H, 4T): KEEP `ncnn`
+| Runtime (4T, 10 JPEGs) | SegFormer + Regressor Latency | CPU / Req | Peak RSS (`VmHWM`) | Server `≤ 200 MiB` Cap |
+| --- | ---: | ---: | ---: | :---: |
+| **Upgraded `ncnn` (`pinned-002-fp16`)** | **`~60–69 ms`** (`136.82 ms` full E2E; Reg `8.90 ms`) | `420 ms` (full E2E) | **`126.0 MiB`** | **PASS** |
+| **OpenVINO `2026.5.1` CPU (`LATENCY`)** | **`66.94 ms`** (`Seg 60.95` + `Reg 5.94 ms`, model-only) | `299 ms` (model-only) | **`454.7 MiB`** | **FAIL (+254.7 MiB)** |
+| **ONNX Runtime `1.30.0` CPU (`O3`)** | **`124.23 ms`** (`Seg 116.00` + `Reg 8.23 ms`, model-only) | `824 ms` (model-only) | **`554.5 MiB`** | **FAIL (+354.5 MiB)** |
+
+- **Verdict:** Keep **`ncnn` (`pinned-002-fp16`)**—it matches OpenVINO's raw model latency (~60–69 ms vs 66.94 ms), beats ONNX Runtime by ~1.9×, shares exact parity with the Wasm PWA, and is the only runtime well under the `≤ 200 MiB` server RSS cap (`126.0 MiB`).
+
 | Track | Status | Commit | Key Measured Gain | Memory / Parity |
 | :---: | :---: | --- | --- | --- |
-| **P1** | Done | `854c14b` | Server JPEG **`250.8 → 140.6 ms`** (−43.9%) · HEIC **`399.2 → 283.7 ms`** (−28.9%) | **−80.0 MiB** RSS (`125.3 MiB`) · `max |Δ| 0.0014` |
-| **P2** | Done | `f56202a` | Regressor `120 → 87` layers · Wasm MT JPEG `−6.1 ms`, Live `−6.3 ms` | `0 B` growth · `max |Δ| 0.0033` (0.0000 native) |
-| **P4** | Done | `196ecfb` | Wasm JS **`−24% to −39%`** · Wasm MT Live **`243.3 → 231.2 ms`** (−12.1 ms cum.) | `0 B` growth · All parity suites passed |
-| **P3, P5–P10** | Pending | — | Next up: P3 (SIMD128 JPEG IDCT + streaming resize) & P5 (`simpleomp` spin-barrier) | — |
+| **P1** | Adopted | `854c14b` | Server JPEG **`250.8 → 140.6 ms`** (−43.9%) · HEIC **`399.2 → 283.7 ms`** (−28.9%) | **−80.0 MiB** RSS (`125.3 MiB`) · `max |Δ| 0.0014` |
+| **P2** | Adopted | `f56202a` | Regressor `120 → 87` layers · Wasm MT JPEG `−6.1 ms`, Live `−6.3 ms` | `0 B` growth · `max |Δ| 0.0033` (0.0000 native) |
+| **P4** | Adopted | `196ecfb` | Wasm JS **`−24% to −39%`** · Wasm MT Live **`243.3 → 231.2 ms`** (−12.1 ms cum.) | `0 B` growth · All parity suites passed |
+| **P3** | Adopted (b+c) | `c1d3995`, `0f20844` | Wasm MT JPEG **`354.1 → 329.7 ms`** (−24.4 ms) · ST **`604.9 → 572.2 ms`** (−32.7 ms) | ST heap **`−2.0 MiB`** (`83.2 MiB`), MT `88.0 MiB` · `0 B` growth · exact parity |
+| **P5** | Adopted | `3631340` | Wasm MT JPEG **`329.7 → 315.0 ms`** (`302.3 ms` med) · Live JIT **`106.2 ms` (9.42 FPS)** | `88.0 MiB` (`0 B` growth) · `max |Δ| 0.0033` / `0.0037` |
+| **P6** | Rejected | — | `AddLayerNorm_HWC`: `~0 ms` latency gain (`+0.2 ms` Wasm, `−0.6 ms` native) | **Failed RAM guard** (`+6.9 MiB` Wasm MT, `+5.0 MiB` native RSS) |
+| **P7** | Evaluated | — | `ffmpeg` HEIC `−7.5 ms` (+54.5 MiB RSS); `OMP_PROC_BIND=close` +31.8 ms; PGO `−2.1%` | Kept defaults (`libde265`, default OpenMP, no PGO) |
+| **P8** | Rejected | — | `SegFormer++ 2×2` (`s12`): only `−3.1%` ORT latency | **Failed parity guard** (`max |Δ| 0.0686 > 0.01`) |
+| **P9** | Evaluated | — | OpenVINO `66.9 ms` model-only vs `ncnn` `~60–69 ms`; ORT `124.2 ms` | Kept `ncnn` (`126.0 MiB` vs `454.7` / `554.5 MiB` RSS) |
+| **P10** | Next Milestone | — | Next-gen CNN (`MobileOne-S0` / `MobileNetV4-Conv-S` / `RepViT`) in training repo | Est. 5–10× faster, −50–70% RAM |
