@@ -1,8 +1,26 @@
 diff --git a/src/layer/x86/multiheadattention_x86.cpp b/src/layer/x86/multiheadattention_x86.cpp
-index 031ac8e..cc1531e 100644
+index 031ac8e..5f2cfbb 100644
 --- a/src/layer/x86/multiheadattention_x86.cpp
 +++ b/src/layer/x86/multiheadattention_x86.cpp
-@@ -292,7 +292,7 @@ int MultiHeadAttention_x86::create_pipeline_wq_int8(const Option& _opt)
+@@ -5,6 +5,17 @@
+ 
+ #include "layer_type.h"
+ 
++#include <float.h>
++#if __SSE2__
++#include <emmintrin.h>
++#include "x86_usability.h"
++#include "sse_mathfun.h"
++#endif
++#if __AVX__
++#include <immintrin.h>
++#include "avx_mathfun.h"
++#endif
++
+ namespace ncnn {
+ 
+ MultiHeadAttention_x86::MultiHeadAttention_x86()
+@@ -292,7 +303,7 @@ int MultiHeadAttention_x86::create_pipeline_wq_int8(const Option& _opt)
          Option opt1 = opt;
          opt1.use_bf16_packed = false;
          opt1.use_bf16_storage = false;
@@ -11,7 +29,7 @@ index 031ac8e..cc1531e 100644
          ret = qk_gemm->create_pipeline(opt1);
          if (ret != 0)
          {
-@@ -337,7 +337,7 @@ int MultiHeadAttention_x86::create_pipeline_wq_int8(const Option& _opt)
+@@ -337,7 +348,7 @@ int MultiHeadAttention_x86::create_pipeline_wq_int8(const Option& _opt)
          Option opt1 = opt;
          opt1.use_bf16_packed = false;
          opt1.use_bf16_storage = false;
@@ -20,7 +38,7 @@ index 031ac8e..cc1531e 100644
          ret = qkv_gemm->create_pipeline(opt1);
          if (ret != 0)
          {
-@@ -671,7 +671,7 @@ int MultiHeadAttention_x86::create_pipeline(const Option& _opt)
+@@ -671,7 +682,7 @@ int MultiHeadAttention_x86::create_pipeline(const Option& _opt)
          Option opt1 = opt;
          opt1.use_bf16_packed = false;
          opt1.use_bf16_storage = false;
@@ -29,7 +47,7 @@ index 031ac8e..cc1531e 100644
          ret = qk_gemm->create_pipeline(opt1);
          if (ret != 0)
          {
-@@ -719,7 +719,7 @@ int MultiHeadAttention_x86::create_pipeline(const Option& _opt)
+@@ -719,7 +730,7 @@ int MultiHeadAttention_x86::create_pipeline(const Option& _opt)
          Option opt1 = opt;
          opt1.use_bf16_packed = false;
          opt1.use_bf16_storage = false;
@@ -38,7 +56,394 @@ index 031ac8e..cc1531e 100644
          ret = qkv_gemm->create_pipeline(opt1);
          if (ret != 0)
          {
-@@ -991,9 +991,7 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+@@ -985,15 +996,394 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+             return retk;
+     }
+ 
++    // P21: Direct L1-tiled MultiHeadAttention (zero-transpose, zero qk_cross allocation,
++    // balanced (head, q_tile) OpenMP dispatch for 5-head/4T Stage 3).
++    if (!kv_cache && !attn_mask && dst_seqlen > 0 && dst_seqlen <= 256 && src_seqlen >= 64
++        && q_affine.elempack == 1 && k_affine.elempack == 1
++        && q_affine.elemsize == 4u && k_affine.elemsize == 4u
++        && embed_dim_per_head > 0 && embed_dim_per_head <= 128)
++    {
++        Mat v_affine_fast;
++        int retv = v_gemm->forward(v_blob, v_affine_fast, opt_wq);
++        if (retv != 0)
++            return retv;
++
++        if (v_affine_fast.elempack == 1 && v_affine_fast.elemsize == 4u)
++        {
++            // Write P@V directly back into q_affine in-place (disjoint per (h, q0) tile;
++            // q_affine is only read in Step 1 Q@K^T before Step 3 P@V writes back).
++            // Eliminates both qk_cross (9.83 MiB) and qkv_cross (1.6 MiB) allocations!
++            const int D = embed_dim_per_head;
++            const int B = 16;
++            const int num_q_tiles = (src_seqlen + B - 1) / B;
++            const int total_tiles = num_heads * num_q_tiles;
++
++            #pragma omp parallel for num_threads(opt.num_threads)
++            for (int tile_idx = 0; tile_idx < total_tiles; tile_idx++)
++            {
++                const int h = tile_idx / num_q_tiles;
++                const int q0 = (tile_idx % num_q_tiles) * B;
++                const int b_rem = std::min(B, src_seqlen - q0);
++
++                const float* q_ptrs[128];
++                const float* k_ptrs[128];
++                const float* v_ptrs[128];
++                float* out_ptrs[128];
++                for (int d = 0; d < D; d++)
++                {
++                    float* qrow = q_affine.row(h * D + d) + q0;
++                    q_ptrs[d] = qrow;
++                    k_ptrs[d] = k_affine.row(h * D + d);
++                    v_ptrs[d] = v_affine_fast.row(h * D + d);
++                    out_ptrs[d] = qrow;
++                }
++
++                alignas(32) float scores[256 * 16];
++
++                if (b_rem == 16)
++                {
++#if __AVX__
++                    // 1. Q @ K^T -> scores[dst_seqlen, 16]
++                    int k = 0;
++                    for (; k + 3 < dst_seqlen; k += 4)
++                    {
++                        __m256 a00 = _mm256_setzero_ps(), a01 = _mm256_setzero_ps();
++                        __m256 a10 = _mm256_setzero_ps(), a11 = _mm256_setzero_ps();
++                        __m256 a20 = _mm256_setzero_ps(), a21 = _mm256_setzero_ps();
++                        __m256 a30 = _mm256_setzero_ps(), a31 = _mm256_setzero_ps();
++                        for (int d = 0; d < D; d++)
++                        {
++                            const __m256 qv0 = _mm256_loadu_ps(q_ptrs[d]);
++                            const __m256 qv1 = _mm256_loadu_ps(q_ptrs[d] + 8);
++                            const float* kp = k_ptrs[d] + k;
++                            const __m256 k0 = _mm256_broadcast_ss(kp + 0);
++                            const __m256 k1 = _mm256_broadcast_ss(kp + 1);
++                            const __m256 k2 = _mm256_broadcast_ss(kp + 2);
++                            const __m256 k3 = _mm256_broadcast_ss(kp + 3);
++                            a00 = _mm256_comp_fmadd_ps(qv0, k0, a00);
++                            a01 = _mm256_comp_fmadd_ps(qv1, k0, a01);
++                            a10 = _mm256_comp_fmadd_ps(qv0, k1, a10);
++                            a11 = _mm256_comp_fmadd_ps(qv1, k1, a11);
++                            a20 = _mm256_comp_fmadd_ps(qv0, k2, a20);
++                            a21 = _mm256_comp_fmadd_ps(qv1, k2, a21);
++                            a30 = _mm256_comp_fmadd_ps(qv0, k3, a30);
++                            a31 = _mm256_comp_fmadd_ps(qv1, k3, a31);
++                        }
++                        _mm256_store_ps(scores + (k + 0) * 16 + 0, a00);
++                        _mm256_store_ps(scores + (k + 0) * 16 + 8, a01);
++                        _mm256_store_ps(scores + (k + 1) * 16 + 0, a10);
++                        _mm256_store_ps(scores + (k + 1) * 16 + 8, a11);
++                        _mm256_store_ps(scores + (k + 2) * 16 + 0, a20);
++                        _mm256_store_ps(scores + (k + 2) * 16 + 8, a21);
++                        _mm256_store_ps(scores + (k + 3) * 16 + 0, a30);
++                        _mm256_store_ps(scores + (k + 3) * 16 + 8, a31);
++                    }
++                    for (; k < dst_seqlen; k++)
++                    {
++                        __m256 a00 = _mm256_setzero_ps(), a01 = _mm256_setzero_ps();
++                        for (int d = 0; d < D; d++)
++                        {
++                            const __m256 k0 = _mm256_broadcast_ss(k_ptrs[d] + k);
++                            a00 = _mm256_comp_fmadd_ps(_mm256_loadu_ps(q_ptrs[d]), k0, a00);
++                            a01 = _mm256_comp_fmadd_ps(_mm256_loadu_ps(q_ptrs[d] + 8), k0, a01);
++                        }
++                        _mm256_store_ps(scores + k * 16 + 0, a00);
++                        _mm256_store_ps(scores + k * 16 + 8, a01);
++                    }
++
++                    // 2. Softmax in L1 (vectorized across 16 queries; normalization deferred to P@V store)
++                    __m256 vmax0 = _mm256_set1_ps(-FLT_MAX);
++                    __m256 vmax1 = _mm256_set1_ps(-FLT_MAX);
++                    for (int k2 = 0; k2 < dst_seqlen; k2++)
++                    {
++                        vmax0 = _mm256_max_ps(vmax0, _mm256_load_ps(scores + k2 * 16 + 0));
++                        vmax1 = _mm256_max_ps(vmax1, _mm256_load_ps(scores + k2 * 16 + 8));
++                    }
++                    __m256 vsum0 = _mm256_setzero_ps();
++                    __m256 vsum1 = _mm256_setzero_ps();
++                    for (int k2 = 0; k2 < dst_seqlen; k2++)
++                    {
++                        __m256 e0 = exp256_ps(_mm256_sub_ps(_mm256_load_ps(scores + k2 * 16 + 0), vmax0));
++                        __m256 e1 = exp256_ps(_mm256_sub_ps(_mm256_load_ps(scores + k2 * 16 + 8), vmax1));
++                        _mm256_store_ps(scores + k2 * 16 + 0, e0);
++                        _mm256_store_ps(scores + k2 * 16 + 8, e1);
++                        vsum0 = _mm256_add_ps(vsum0, e0);
++                        vsum1 = _mm256_add_ps(vsum1, e1);
++                    }
++                    const __m256 vinv0 = _mm256_div_ps(_mm256_set1_ps(1.f), vsum0);
++                    const __m256 vinv1 = _mm256_div_ps(_mm256_set1_ps(1.f), vsum1);
++
++                    // 3. P @ V -> qkv_cross[h*D + d, q0..q0+15]
++                    int d = 0;
++                    for (; d + 3 < D; d += 4)
++                    {
++                        __m256 o00 = _mm256_setzero_ps(), o01 = _mm256_setzero_ps();
++                        __m256 o10 = _mm256_setzero_ps(), o11 = _mm256_setzero_ps();
++                        __m256 o20 = _mm256_setzero_ps(), o21 = _mm256_setzero_ps();
++                        __m256 o30 = _mm256_setzero_ps(), o31 = _mm256_setzero_ps();
++                        const float* vp0 = v_ptrs[d + 0];
++                        const float* vp1 = v_ptrs[d + 1];
++                        const float* vp2 = v_ptrs[d + 2];
++                        const float* vp3 = v_ptrs[d + 3];
++                        for (int k2 = 0; k2 < dst_seqlen; k2++)
++                        {
++                            const __m256 p0 = _mm256_load_ps(scores + k2 * 16 + 0);
++                            const __m256 p1 = _mm256_load_ps(scores + k2 * 16 + 8);
++                            const __m256 vv0 = _mm256_broadcast_ss(vp0 + k2);
++                            const __m256 vv1 = _mm256_broadcast_ss(vp1 + k2);
++                            const __m256 vv2 = _mm256_broadcast_ss(vp2 + k2);
++                            const __m256 vv3 = _mm256_broadcast_ss(vp3 + k2);
++                            o00 = _mm256_comp_fmadd_ps(p0, vv0, o00);
++                            o01 = _mm256_comp_fmadd_ps(p1, vv0, o01);
++                            o10 = _mm256_comp_fmadd_ps(p0, vv1, o10);
++                            o11 = _mm256_comp_fmadd_ps(p1, vv1, o11);
++                            o20 = _mm256_comp_fmadd_ps(p0, vv2, o20);
++                            o21 = _mm256_comp_fmadd_ps(p1, vv2, o21);
++                            o30 = _mm256_comp_fmadd_ps(p0, vv3, o30);
++                            o31 = _mm256_comp_fmadd_ps(p1, vv3, o31);
++                        }
++                        _mm256_storeu_ps(out_ptrs[d + 0] + 0, _mm256_mul_ps(o00, vinv0));
++                        _mm256_storeu_ps(out_ptrs[d + 0] + 8, _mm256_mul_ps(o01, vinv1));
++                        _mm256_storeu_ps(out_ptrs[d + 1] + 0, _mm256_mul_ps(o10, vinv0));
++                        _mm256_storeu_ps(out_ptrs[d + 1] + 8, _mm256_mul_ps(o11, vinv1));
++                        _mm256_storeu_ps(out_ptrs[d + 2] + 0, _mm256_mul_ps(o20, vinv0));
++                        _mm256_storeu_ps(out_ptrs[d + 2] + 8, _mm256_mul_ps(o21, vinv1));
++                        _mm256_storeu_ps(out_ptrs[d + 3] + 0, _mm256_mul_ps(o30, vinv0));
++                        _mm256_storeu_ps(out_ptrs[d + 3] + 8, _mm256_mul_ps(o31, vinv1));
++                    }
++                    for (; d < D; d++)
++                    {
++                        __m256 o00 = _mm256_setzero_ps(), o01 = _mm256_setzero_ps();
++                        const float* vp0 = v_ptrs[d];
++                        for (int k2 = 0; k2 < dst_seqlen; k2++)
++                        {
++                            const __m256 vv0 = _mm256_broadcast_ss(vp0 + k2);
++                            o00 = _mm256_comp_fmadd_ps(_mm256_load_ps(scores + k2 * 16 + 0), vv0, o00);
++                            o01 = _mm256_comp_fmadd_ps(_mm256_load_ps(scores + k2 * 16 + 8), vv0, o01);
++                        }
++                        _mm256_storeu_ps(out_ptrs[d] + 0, _mm256_mul_ps(o00, vinv0));
++                        _mm256_storeu_ps(out_ptrs[d] + 8, _mm256_mul_ps(o01, vinv1));
++                    }
++#elif __SSE2__
++                    // 1. Q @ K^T -> scores[dst_seqlen, 16]
++                    int k = 0;
++                    for (; k + 1 < dst_seqlen; k += 2)
++                    {
++                        __m128 a00 = _mm_setzero_ps(), a01 = _mm_setzero_ps(), a02 = _mm_setzero_ps(), a03 = _mm_setzero_ps();
++                        __m128 a10 = _mm_setzero_ps(), a11 = _mm_setzero_ps(), a12 = _mm_setzero_ps(), a13 = _mm_setzero_ps();
++                        for (int d = 0; d < D; d++)
++                        {
++                            const float* qp = q_ptrs[d];
++                            const __m128 qv0 = _mm_loadu_ps(qp + 0);
++                            const __m128 qv1 = _mm_loadu_ps(qp + 4);
++                            const __m128 qv2 = _mm_loadu_ps(qp + 8);
++                            const __m128 qv3 = _mm_loadu_ps(qp + 12);
++                            const __m128 k0 = _mm_set1_ps(k_ptrs[d][k + 0]);
++                            const __m128 k1 = _mm_set1_ps(k_ptrs[d][k + 1]);
++                            a00 = _mm_comp_fmadd_ps(qv0, k0, a00);
++                            a01 = _mm_comp_fmadd_ps(qv1, k0, a01);
++                            a02 = _mm_comp_fmadd_ps(qv2, k0, a02);
++                            a03 = _mm_comp_fmadd_ps(qv3, k0, a03);
++                            a10 = _mm_comp_fmadd_ps(qv0, k1, a10);
++                            a11 = _mm_comp_fmadd_ps(qv1, k1, a11);
++                            a12 = _mm_comp_fmadd_ps(qv2, k1, a12);
++                            a13 = _mm_comp_fmadd_ps(qv3, k1, a13);
++                        }
++                        _mm_store_ps(scores + (k + 0) * 16 + 0, a00);
++                        _mm_store_ps(scores + (k + 0) * 16 + 4, a01);
++                        _mm_store_ps(scores + (k + 0) * 16 + 8, a02);
++                        _mm_store_ps(scores + (k + 0) * 16 + 12, a03);
++                        _mm_store_ps(scores + (k + 1) * 16 + 0, a10);
++                        _mm_store_ps(scores + (k + 1) * 16 + 4, a11);
++                        _mm_store_ps(scores + (k + 1) * 16 + 8, a12);
++                        _mm_store_ps(scores + (k + 1) * 16 + 12, a13);
++                    }
++                    for (; k < dst_seqlen; k++)
++                    {
++                        __m128 a00 = _mm_setzero_ps(), a01 = _mm_setzero_ps(), a02 = _mm_setzero_ps(), a03 = _mm_setzero_ps();
++                        for (int d = 0; d < D; d++)
++                        {
++                            const float* qp = q_ptrs[d];
++                            const __m128 k0 = _mm_set1_ps(k_ptrs[d][k]);
++                            a00 = _mm_comp_fmadd_ps(_mm_loadu_ps(qp + 0), k0, a00);
++                            a01 = _mm_comp_fmadd_ps(_mm_loadu_ps(qp + 4), k0, a01);
++                            a02 = _mm_comp_fmadd_ps(_mm_loadu_ps(qp + 8), k0, a02);
++                            a03 = _mm_comp_fmadd_ps(_mm_loadu_ps(qp + 12), k0, a03);
++                        }
++                        _mm_store_ps(scores + k * 16 + 0, a00);
++                        _mm_store_ps(scores + k * 16 + 4, a01);
++                        _mm_store_ps(scores + k * 16 + 8, a02);
++                        _mm_store_ps(scores + k * 16 + 12, a03);
++                    }
++
++                    // 2. Softmax in L1 (vectorized across 16 queries; normalization deferred to P@V store)
++                    __m128 vmax0 = _mm_set1_ps(-FLT_MAX);
++                    __m128 vmax1 = _mm_set1_ps(-FLT_MAX);
++                    __m128 vmax2 = _mm_set1_ps(-FLT_MAX);
++                    __m128 vmax3 = _mm_set1_ps(-FLT_MAX);
++                    for (int k2 = 0; k2 < dst_seqlen; k2++)
++                    {
++#if defined(__wasm_relaxed_simd__)
++                        vmax0 = (__m128)wasm_f32x4_relaxed_max((v128_t)vmax0, wasm_v128_load(scores + k2 * 16 + 0));
++                        vmax1 = (__m128)wasm_f32x4_relaxed_max((v128_t)vmax1, wasm_v128_load(scores + k2 * 16 + 4));
++                        vmax2 = (__m128)wasm_f32x4_relaxed_max((v128_t)vmax2, wasm_v128_load(scores + k2 * 16 + 8));
++                        vmax3 = (__m128)wasm_f32x4_relaxed_max((v128_t)vmax3, wasm_v128_load(scores + k2 * 16 + 12));
++#else
++                        vmax0 = _mm_max_ps(vmax0, _mm_load_ps(scores + k2 * 16 + 0));
++                        vmax1 = _mm_max_ps(vmax1, _mm_load_ps(scores + k2 * 16 + 4));
++                        vmax2 = _mm_max_ps(vmax2, _mm_load_ps(scores + k2 * 16 + 8));
++                        vmax3 = _mm_max_ps(vmax3, _mm_load_ps(scores + k2 * 16 + 12));
++#endif
++                    }
++                    __m128 vsum0 = _mm_setzero_ps(), vsum1 = _mm_setzero_ps(), vsum2 = _mm_setzero_ps(), vsum3 = _mm_setzero_ps();
++                    for (int k2 = 0; k2 < dst_seqlen; k2++)
++                    {
++                        __m128 e0 = exp_ps(_mm_sub_ps(_mm_load_ps(scores + k2 * 16 + 0), vmax0));
++                        __m128 e1 = exp_ps(_mm_sub_ps(_mm_load_ps(scores + k2 * 16 + 4), vmax1));
++                        __m128 e2 = exp_ps(_mm_sub_ps(_mm_load_ps(scores + k2 * 16 + 8), vmax2));
++                        __m128 e3 = exp_ps(_mm_sub_ps(_mm_load_ps(scores + k2 * 16 + 12), vmax3));
++                        _mm_store_ps(scores + k2 * 16 + 0, e0);
++                        _mm_store_ps(scores + k2 * 16 + 4, e1);
++                        _mm_store_ps(scores + k2 * 16 + 8, e2);
++                        _mm_store_ps(scores + k2 * 16 + 12, e3);
++                        vsum0 = _mm_add_ps(vsum0, e0);
++                        vsum1 = _mm_add_ps(vsum1, e1);
++                        vsum2 = _mm_add_ps(vsum2, e2);
++                        vsum3 = _mm_add_ps(vsum3, e3);
++                    }
++                    const __m128 vone = _mm_set1_ps(1.f);
++                    const __m128 vinv0 = _mm_div_ps(vone, vsum0);
++                    const __m128 vinv1 = _mm_div_ps(vone, vsum1);
++                    const __m128 vinv2 = _mm_div_ps(vone, vsum2);
++                    const __m128 vinv3 = _mm_div_ps(vone, vsum3);
++
++                    // 3. P @ V -> qkv_cross[h*D + d, q0..q0+15]
++                    int d = 0;
++                    for (; d + 1 < D; d += 2)
++                    {
++                        __m128 o00 = _mm_setzero_ps(), o01 = _mm_setzero_ps(), o02 = _mm_setzero_ps(), o03 = _mm_setzero_ps();
++                        __m128 o10 = _mm_setzero_ps(), o11 = _mm_setzero_ps(), o12 = _mm_setzero_ps(), o13 = _mm_setzero_ps();
++                        const float* vp0 = v_ptrs[d + 0];
++                        const float* vp1 = v_ptrs[d + 1];
++                        for (int k2 = 0; k2 < dst_seqlen; k2++)
++                        {
++                            const __m128 p0 = _mm_load_ps(scores + k2 * 16 + 0);
++                            const __m128 p1 = _mm_load_ps(scores + k2 * 16 + 4);
++                            const __m128 p2 = _mm_load_ps(scores + k2 * 16 + 8);
++                            const __m128 p3 = _mm_load_ps(scores + k2 * 16 + 12);
++                            const __m128 vv0 = _mm_set1_ps(vp0[k2]);
++                            const __m128 vv1 = _mm_set1_ps(vp1[k2]);
++                            o00 = _mm_comp_fmadd_ps(p0, vv0, o00);
++                            o01 = _mm_comp_fmadd_ps(p1, vv0, o01);
++                            o02 = _mm_comp_fmadd_ps(p2, vv0, o02);
++                            o03 = _mm_comp_fmadd_ps(p3, vv0, o03);
++                            o10 = _mm_comp_fmadd_ps(p0, vv1, o10);
++                            o11 = _mm_comp_fmadd_ps(p1, vv1, o11);
++                            o12 = _mm_comp_fmadd_ps(p2, vv1, o12);
++                            o13 = _mm_comp_fmadd_ps(p3, vv1, o13);
++                        }
++                        _mm_storeu_ps(out_ptrs[d + 0] + 0, _mm_mul_ps(o00, vinv0));
++                        _mm_storeu_ps(out_ptrs[d + 0] + 4, _mm_mul_ps(o01, vinv1));
++                        _mm_storeu_ps(out_ptrs[d + 0] + 8, _mm_mul_ps(o02, vinv2));
++                        _mm_storeu_ps(out_ptrs[d + 0] + 12, _mm_mul_ps(o03, vinv3));
++                        _mm_storeu_ps(out_ptrs[d + 1] + 0, _mm_mul_ps(o10, vinv0));
++                        _mm_storeu_ps(out_ptrs[d + 1] + 4, _mm_mul_ps(o11, vinv1));
++                        _mm_storeu_ps(out_ptrs[d + 1] + 8, _mm_mul_ps(o12, vinv2));
++                        _mm_storeu_ps(out_ptrs[d + 1] + 12, _mm_mul_ps(o13, vinv3));
++                    }
++                    for (; d < D; d++)
++                    {
++                        __m128 o00 = _mm_setzero_ps(), o01 = _mm_setzero_ps(), o02 = _mm_setzero_ps(), o03 = _mm_setzero_ps();
++                        const float* vp0 = v_ptrs[d];
++                        for (int k2 = 0; k2 < dst_seqlen; k2++)
++                        {
++                            const __m128 vv0 = _mm_set1_ps(vp0[k2]);
++                            o00 = _mm_comp_fmadd_ps(_mm_load_ps(scores + k2 * 16 + 0), vv0, o00);
++                            o01 = _mm_comp_fmadd_ps(_mm_load_ps(scores + k2 * 16 + 4), vv0, o01);
++                            o02 = _mm_comp_fmadd_ps(_mm_load_ps(scores + k2 * 16 + 8), vv0, o02);
++                            o03 = _mm_comp_fmadd_ps(_mm_load_ps(scores + k2 * 16 + 12), vv0, o03);
++                        }
++                        _mm_storeu_ps(out_ptrs[d] + 0, _mm_mul_ps(o00, vinv0));
++                        _mm_storeu_ps(out_ptrs[d] + 4, _mm_mul_ps(o01, vinv1));
++                        _mm_storeu_ps(out_ptrs[d] + 8, _mm_mul_ps(o02, vinv2));
++                        _mm_storeu_ps(out_ptrs[d] + 12, _mm_mul_ps(o03, vinv3));
++                    }
++#else
++                    for (int b = 0; b < 16; b++)
++                    {
++                        float vmax = -FLT_MAX;
++                        for (int k = 0; k < dst_seqlen; k++)
++                        {
++                            float s = 0.f;
++                            for (int d = 0; d < D; d++) s += q_ptrs[d][b] * k_ptrs[d][k];
++                            scores[k * 16 + b] = s;
++                            if (s > vmax) vmax = s;
++                        }
++                        float vsum = 0.f;
++                        for (int k = 0; k < dst_seqlen; k++)
++                        {
++                            float e = expf(scores[k * 16 + b] - vmax);
++                            scores[k * 16 + b] = e;
++                            vsum += e;
++                        }
++                        const float inv = 1.f / vsum;
++                        for (int d = 0; d < D; d++)
++                        {
++                            float acc = 0.f;
++                            const float* vp = v_ptrs[d];
++                            for (int k = 0; k < dst_seqlen; k++) acc += scores[k * 16 + b] * vp[k];
++                            out_ptrs[d][b] = acc * inv;
++                        }
++                    }
++#endif
++                }
++                else
++                {
++                    // Tail tile (b_rem < 16)
++                    for (int b = 0; b < b_rem; b++)
++                    {
++                        float vmax = -FLT_MAX;
++                        for (int k = 0; k < dst_seqlen; k++)
++                        {
++                            float s = 0.f;
++                            for (int d = 0; d < D; d++) s += q_ptrs[d][b] * k_ptrs[d][k];
++                            scores[k] = s;
++                            if (s > vmax) vmax = s;
++                        }
++                        float vsum = 0.f;
++                        for (int k = 0; k < dst_seqlen; k++)
++                        {
++                            float e = expf(scores[k] - vmax);
++                            scores[k] = e;
++                            vsum += e;
++                        }
++                        const float inv = 1.f / vsum;
++                        for (int d = 0; d < D; d++)
++                        {
++                            float acc = 0.f;
++                            const float* vp = v_ptrs[d];
++                            for (int k = 0; k < dst_seqlen; k++) acc += scores[k] * vp[k];
++                            out_ptrs[d][b] = acc * inv;
++                        }
++                    }
++                }
++            }
++
++            k_affine.release();
++            v_affine_fast.release();
++
++            int reto = o_gemm->forward(q_affine, top_blobs[0], opt_wq);
++            return reto;
++        }
++    }
++
+     Mat qk_cross(dst_seqlen, src_seqlen * num_heads, 4u, opt.blob_allocator);
+     if (qk_cross.empty())
+         return -100;
  
      std::vector<int> retqks;
      retqks.resize(num_heads);
@@ -49,7 +454,7 @@ index 031ac8e..cc1531e 100644
          std::vector<Mat> qk_bottom_blobs(2);
          qk_bottom_blobs[0] = q_affine.row_range(i * embed_dim_per_head, embed_dim_per_head);
          qk_bottom_blobs[1] = kv_cache ? cached_xk_blob.channel(i) : k_affine.row_range(i * embed_dim_per_head, embed_dim_per_head);
-@@ -1006,8 +1004,19 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+@@ -1006,8 +1396,19 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
          std::vector<Mat> qk_top_blobs(1);
          qk_top_blobs[0] = qk_cross.row_range(i * src_seqlen, src_seqlen);
          Option opt1 = opt;
@@ -70,7 +475,7 @@ index 031ac8e..cc1531e 100644
      }
      for (int i = 0; i < num_heads; i++)
      {
-@@ -1053,17 +1062,26 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+@@ -1053,17 +1454,26 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
  
      std::vector<int> retqkvs;
      retqkvs.resize(num_heads);
