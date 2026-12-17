@@ -166,6 +166,24 @@ struct EngineState {
     std::vector<uint8_t> diag_mask224;
     std::vector<uint8_t> diag_model_input_jpeg;
 
+    // Lightweight cached segmentation state for live JIT tracked frames (~50 KB)
+    bool has_cached_mask = false;
+    int cached_mask_w = 0;
+    int cached_mask_h = 0;
+    int cached_water_pixels = 0;
+    std::vector<uint8_t> cached_mask224;
+    std::optional<swimmable::Crop> cached_selected;
+
+    void clear_cached_mask() {
+        has_cached_mask = false;
+        cached_mask_w = 0;
+        cached_mask_h = 0;
+        cached_water_pixels = 0;
+        cached_mask224.clear();
+        cached_mask224.shrink_to_fit();
+        cached_selected.reset();
+    }
+
     void clear_diagnostics() {
         diag_mask448.clear();
         diag_mask448.shrink_to_fit();
@@ -184,7 +202,7 @@ struct EngineState {
 EngineState g_state;
 
 int run_pipeline(swimmable::Image source, const uint8_t* borrowed_rgba, int rgba_w, int rgba_h,
-                 double decode_ms, bool return_diagnostics) {
+                 double decode_ms, bool return_diagnostics, bool live_jit = false, bool reuse_cached_mask = false) {
     if (!g_state.models) {
         g_state.last_error = "engine_not_initialized";
         return 1;
@@ -205,69 +223,105 @@ int run_pipeline(swimmable::Image source, const uint8_t* borrowed_rgba, int rgba
     double reg_extract_ms = 0.0;
     double allocator_clear_ms = 0.0;
 
-    // 1. Segmentation resize + normalize
-    auto t0 = Clock::now();
-    ncnn::Mat seg_input;
-    if (is_rgba) {
-        static constexpr float kMean[3] = {0.485f * 255.f, 0.456f * 255.f, 0.406f * 255.f};
-        static constexpr float kNorm[3] = {1.f / (0.229f * 255.f), 1.f / (0.224f * 255.f), 1.f / (0.225f * 255.f)};
-        std::vector<uint8_t> resized_rgba(448 * 448 * 4);
-        const size_t src_stride = size_t(input_w) * 4;
-        const size_t dst_stride = 448 * 4;
-        if (std::max(input_w, input_h) > 448) {
-            swimmable::resize_area_u8(borrowed_rgba, input_w, input_h, src_stride,
-                                      resized_rgba.data(), 448, 448, dst_stride, 4);
-        } else {
-            swimmable::resize_linear_exact_u8(borrowed_rgba, input_w, input_h, src_stride,
-                                              resized_rgba.data(), 448, 448, dst_stride, 4);
-        }
-        seg_input = ncnn::Mat::from_pixels(resized_rgba.data(), ncnn::Mat::PIXEL_RGBA2RGB, 448, 448);
-        if (seg_input.empty()) throw std::bad_alloc();
-        seg_input.substract_mean_normalize(kMean, kNorm);
-    } else {
-        seg_input = swimmable::segmentation_tensor_lean(source);
-    }
-    auto t1 = Clock::now();
-    seg_resize_ms = elapsed_ms(t0, t1);
+    size_t heap_after_segment = heap_before;
+    size_t seg_blob_peak = 0;
+    size_t seg_ws_peak = 0;
+    size_t seg_max_alloc = 0;
+    uint64_t seg_alloc_count = 0;
 
-    // 2. Segmentation inference
-    if (g_state.blob_tracker) g_state.blob_tracker->reset_phase_peak();
-    if (g_state.workspace_tracker) g_state.workspace_tracker->reset_phase_peak();
-    std::vector<uint8_t> mask448 = g_state.models->segment(seg_input);
-    seg_input.release();
-    g_state.clear_allocators();
-    auto t2 = Clock::now();
-    seg_extract_ms = elapsed_ms(t1, t2);
-    const size_t heap_after_segment = current_wasm_heap_bytes();
-    const size_t seg_blob_peak = g_state.blob_tracker ? g_state.blob_tracker->peak_live_bytes() : 0;
-    const size_t seg_ws_peak = g_state.workspace_tracker ? g_state.workspace_tracker->peak_live_bytes() : 0;
-    const size_t seg_max_alloc = std::max(
-        g_state.blob_tracker ? g_state.blob_tracker->max_single_bytes() : 0,
-        g_state.workspace_tracker ? g_state.workspace_tracker->max_single_bytes() : 0);
-    const uint64_t seg_alloc_count =
-        (g_state.blob_tracker ? g_state.blob_tracker->alloc_count() : 0) +
-        (g_state.workspace_tracker ? g_state.workspace_tracker->alloc_count() : 0);
+    const bool can_reuse = is_rgba && reuse_cached_mask && !return_diagnostics &&
+                           g_state.has_cached_mask &&
+                           g_state.cached_mask_w == input_w &&
+                           g_state.cached_mask_h == input_h &&
+                           g_state.cached_mask224.size() == 224 * 224;
 
-    // 3. Selector mask 448 -> 224
-    std::vector<uint8_t> mask224 = swimmable::selector_mask_lean(mask448.data());
-    auto t3 = Clock::now();
-    mask_resize_ms = elapsed_ms(t2, t3);
-
+    std::vector<uint8_t> mask224;
     int water_pixels = 0;
-    for (uint8_t v : mask224) water_pixels += (v != 0);
+    std::optional<swimmable::Crop> selected;
+    auto t4 = t_total_start;
 
-    // 4. Crop selection
-    std::vector<uint8_t> black(224 * 224, 0);
-    auto selected = swimmable::select_crop(mask224.data(), black.data(), 224, 224);
-    auto t4 = Clock::now();
-    crop_select_ms = elapsed_ms(t3, t4);
-
-    if (return_diagnostics) {
-        g_state.diag_mask448 = std::move(mask448);
-        g_state.diag_mask224 = mask224;
+    if (can_reuse) {
+        mask224 = g_state.cached_mask224;
+        water_pixels = g_state.cached_water_pixels;
+        selected = g_state.cached_selected;
+        t4 = Clock::now();
     } else {
-        mask448.clear();
-        mask448.shrink_to_fit();
+        // 1. Segmentation resize + normalize
+        auto t0 = Clock::now();
+        ncnn::Mat seg_input;
+        if (is_rgba) {
+            static constexpr float kMean[3] = {0.485f * 255.f, 0.456f * 255.f, 0.406f * 255.f};
+            static constexpr float kNorm[3] = {1.f / (0.229f * 255.f), 1.f / (0.224f * 255.f), 1.f / (0.225f * 255.f)};
+            if (input_w == 448 && input_h == 448) {
+                seg_input = ncnn::Mat::from_pixels(borrowed_rgba, ncnn::Mat::PIXEL_RGBA2RGB, 448, 448);
+            } else {
+                std::vector<uint8_t> resized_rgba(448 * 448 * 4);
+                const size_t src_stride = size_t(input_w) * 4;
+                const size_t dst_stride = 448 * 4;
+                if (std::max(input_w, input_h) > 448) {
+                    swimmable::resize_area_u8(borrowed_rgba, input_w, input_h, src_stride,
+                                              resized_rgba.data(), 448, 448, dst_stride, 4);
+                } else {
+                    swimmable::resize_linear_exact_u8(borrowed_rgba, input_w, input_h, src_stride,
+                                                      resized_rgba.data(), 448, 448, dst_stride, 4);
+                }
+                seg_input = ncnn::Mat::from_pixels(resized_rgba.data(), ncnn::Mat::PIXEL_RGBA2RGB, 448, 448);
+            }
+            if (seg_input.empty()) throw std::bad_alloc();
+            seg_input.substract_mean_normalize(kMean, kNorm);
+        } else {
+            seg_input = swimmable::segmentation_tensor_lean(source);
+        }
+        auto t1 = Clock::now();
+        seg_resize_ms = elapsed_ms(t0, t1);
+
+        // 2. Segmentation inference
+        if (g_state.blob_tracker) g_state.blob_tracker->reset_phase_peak();
+        if (g_state.workspace_tracker) g_state.workspace_tracker->reset_phase_peak();
+        std::vector<uint8_t> mask448 = g_state.models->segment(seg_input);
+        seg_input.release();
+        g_state.clear_allocators();
+        auto t2 = Clock::now();
+        seg_extract_ms = elapsed_ms(t1, t2);
+        heap_after_segment = current_wasm_heap_bytes();
+        seg_blob_peak = g_state.blob_tracker ? g_state.blob_tracker->peak_live_bytes() : 0;
+        seg_ws_peak = g_state.workspace_tracker ? g_state.workspace_tracker->peak_live_bytes() : 0;
+        seg_max_alloc = std::max(
+            g_state.blob_tracker ? g_state.blob_tracker->max_single_bytes() : 0,
+            g_state.workspace_tracker ? g_state.workspace_tracker->max_single_bytes() : 0);
+        seg_alloc_count =
+            (g_state.blob_tracker ? g_state.blob_tracker->alloc_count() : 0) +
+            (g_state.workspace_tracker ? g_state.workspace_tracker->alloc_count() : 0);
+
+        // 3. Selector mask 448 -> 224
+        mask224 = swimmable::selector_mask_lean(mask448.data());
+        auto t3 = Clock::now();
+        mask_resize_ms = elapsed_ms(t2, t3);
+
+        for (uint8_t v : mask224) water_pixels += (v != 0);
+
+        // 4. Crop selection
+        std::vector<uint8_t> black(224 * 224, 0);
+        selected = swimmable::select_crop(mask224.data(), black.data(), 224, 224);
+        t4 = Clock::now();
+        crop_select_ms = elapsed_ms(t3, t4);
+
+        if (is_rgba && live_jit) {
+            g_state.has_cached_mask = true;
+            g_state.cached_mask_w = input_w;
+            g_state.cached_mask_h = input_h;
+            g_state.cached_water_pixels = water_pixels;
+            g_state.cached_mask224 = mask224;
+            g_state.cached_selected = selected;
+        }
+
+        if (return_diagnostics) {
+            g_state.diag_mask448 = std::move(mask448);
+            g_state.diag_mask224 = mask224;
+        } else {
+            mask448.clear();
+            mask448.shrink_to_fit();
+        }
     }
 
     if (!selected) {
@@ -372,17 +426,23 @@ int run_pipeline(swimmable::Image source, const uint8_t* borrowed_rgba, int rgba
     auto t5 = Clock::now();
     crop_lanczos_ms = elapsed_ms(t4, t5);
 
-    // 6. Q95 4:4:4 JPEG round-trip + regression tensor
-    std::vector<uint8_t> jpeg = swimmable::encode_jpeg_memory_lean(canvas);
-    canvas = swimmable::Image{};
-    swimmable::Image decoded_input = swimmable::decode_jpeg_memory_exif(jpeg.data(), jpeg.size());
-    ncnn::Mat reg_input = swimmable::regression_tensor_lean(decoded_input);
-    decoded_input = swimmable::Image{};
-    if (return_diagnostics) {
-        g_state.diag_model_input_jpeg = std::move(jpeg);
+    // 6. Q95 4:4:4 JPEG round-trip + regression tensor (skipped in live JIT mode)
+    ncnn::Mat reg_input;
+    if (live_jit && !return_diagnostics) {
+        reg_input = swimmable::regression_tensor_lean(canvas);
+        canvas = swimmable::Image{};
     } else {
-        jpeg.clear();
-        jpeg.shrink_to_fit();
+        std::vector<uint8_t> jpeg = swimmable::encode_jpeg_memory_lean(canvas);
+        canvas = swimmable::Image{};
+        swimmable::Image decoded_input = swimmable::decode_jpeg_memory_exif(jpeg.data(), jpeg.size());
+        reg_input = swimmable::regression_tensor_lean(decoded_input);
+        decoded_input = swimmable::Image{};
+        if (return_diagnostics) {
+            g_state.diag_model_input_jpeg = std::move(jpeg);
+        } else {
+            jpeg.clear();
+            jpeg.shrink_to_fit();
+        }
     }
     auto t6 = Clock::now();
     jpeg_roundtrip_ms = elapsed_ms(t5, t6);
@@ -416,6 +476,7 @@ int run_pipeline(swimmable::Image source, const uint8_t* borrowed_rgba, int rgba
         << "\"water_pixels\":" << water_pixels << ","
         << "\"input_width\":" << input_w << ",\"input_height\":" << input_h << ","
         << "\"has_diagnostics\":" << (return_diagnostics ? "true" : "false") << ","
+        << "\"seg_skipped\":" << (can_reuse ? "true" : "false") << ","
         << "\"timings\":{"
         << "\"decode_ms\":" << decode_ms << ","
         << "\"seg_resize_ms\":" << seg_resize_ms << ","
@@ -510,14 +571,18 @@ SWM_EXPORT int swm_predict_jpeg(const uint8_t* jpeg_bytes, int jpeg_len, int ret
     }
 }
 
-SWM_EXPORT int swm_predict_rgba(const uint8_t* rgba_bytes, int width, int height, int return_diagnostics) {
+SWM_EXPORT int swm_predict_rgba(const uint8_t* rgba_bytes, int width, int height, int flags) {
     try {
         g_state.last_error.clear();
         if (!rgba_bytes || width <= 0 || height <= 0 || uint64_t(width) * uint64_t(height) > 50000000ULL) {
             g_state.last_error = "invalid_rgba_dimensions";
             return 1;
         }
-        return run_pipeline(swimmable::Image{}, rgba_bytes, width, height, 0.0, return_diagnostics != 0);
+        const bool return_diagnostics = (flags & 1) != 0;
+        const bool live_jit = (flags & 2) != 0;
+        const bool reuse_cached_mask = (flags & 4) != 0;
+        return run_pipeline(swimmable::Image{}, rgba_bytes, width, height, 0.0,
+                            return_diagnostics, live_jit, reuse_cached_mask);
     } catch (const std::exception& e) {
         g_state.clear_allocators();
         g_state.last_error = e.what();
@@ -531,6 +596,7 @@ SWM_EXPORT int swm_predict_rgba(const uint8_t* rgba_bytes, int width, int height
 
 SWM_EXPORT void swm_reset_allocators() {
     g_state.clear_diagnostics();
+    g_state.clear_cached_mask();
     g_state.clear_allocators();
 }
 
@@ -562,6 +628,7 @@ SWM_EXPORT const char* swm_get_memory_stats() {
 SWM_EXPORT void swm_dispose() {
     g_state.models.reset();
     g_state.clear_diagnostics();
+    g_state.clear_cached_mask();
     g_state.clear_allocators();
     g_state.blob_tracker.reset();
     g_state.workspace_tracker.reset();
