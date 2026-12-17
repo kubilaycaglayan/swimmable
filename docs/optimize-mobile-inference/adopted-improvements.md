@@ -1,0 +1,56 @@
+# Adopted mobile inference improvements
+
+Dates are Git commit dates. Hashes identify commits in the parent repository unless marked frontend. The series tracks 4-thread Wasm JPEG upload latency and linear heap. Live, HEIC, and cold-start gains are included where JPEG measurements do not capture the change. Heap figures are Wasm linear memory in MiB. Arrows show measured before/after values.
+
+## One cumulative JPEG timeline
+
+The indices start at 100 and compound the available JPEG A/B ratios. Each new value is the preceding unrounded index multiplied by the measured after/before ratio. An em dash means no comparable isolated JPEG pair was used, so the index carries forward. These are estimates of the cumulative effect of recorded changes. Early tests varied in fixture count and statistic, and the latest latency measurements use Relaxed SIMD. The indices should be read alongside the measured checkpoints below.
+
+| Date | Experiment / commit | JPEG latency A/B (ms) | Cumulative latency index | JPEG heap A/B (MiB) | Cumulative heap index | Other measured gains and context |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 2026-12-11 | Pre-Phase 3 baseline `50471dd` | — | 100.00 | — | 100.00 | Original Wasm worker and FP32 models. Same-suite rerun: 674.9 ms and 396.6 MiB. |
+| 2026-12-11 | Phase 3 DataReader `c737038` | — | 100.00 | 396.6 → 316.4 (-20.2%) | 79.78 | RAM · JPEG 396.6 → 316.4 MiB, live 330.5 → 282.4 MiB. |
+| 2026-12-11 | Phase 3 FP16 `c737038` | — | 100.00 | — | 79.78 | RAM · ready 92.2 → 76.8 MiB, live 282.4 → 281.8 MiB. Model payload 30.8 → 14.9 MB. |
+| 2026-12-11 | Phase 3 dlmalloc `c737038` | — | 100.00 | 324.6 → 225.4 (-30.6%) | 55.40 | RAM · JPEG 324.6 → 225.4 MiB, live 281.8 → 202.4 MiB. |
+| 2026-12-11 | Phase 3 heap tuning `c737038` | — | 100.00 | 225.4 → 200.9 (-10.9%) | 49.38 | RAM · JPEG 225.4 → 200.9 MiB, live 202.4 → 184.4 MiB. Fox 2C later tightened stack and growth further. |
+| 2026-12-11 | Phase 3 decode decomposition `c737038` | 648 → 611 (-5.7%) | 94.29 | 200.9 → 151.6 (-24.5%) | 37.26 | RAM + speed · JPEG 200.9 → 151.6 MiB and 648 → 611 ms. The Fox experiments further fused this head. |
+| 2026-12-11 | Phase 3 input reuse / direct RGBA `c737038`, `1cb4681` | — | 94.29 | — | 37.26 | RAM · removes per-frame input allocations and bounds camera canvas size. No isolated numeric gain logged. Current JIT uses a 448 px capture path. |
+| 2026-12-11 | Fox 1 `155c9a7` | 602 → 564 (-6.3%) | 88.34 | 151.6 → 137.8 (-9.1%) | 33.87 | RAM + speed · full HEIC 181.6 → 163.2 MiB and 590 → 565 ms. RAM + speed · JPEG 151.6 → 137.8 MiB and 602 → 564 ms. |
+| 2026-12-11 | Fox 3G `155c9a7` | — | 88.34 | 137.8 → 128.6 (-6.7%) | 31.61 | RAM · JPEG 137.8 → 128.6 MiB. Live 344 → 316 ms. |
+| 2026-12-11 | Fox 2A `ac4ce37` | — | 88.34 | 128.6 → 104.3 (-18.9%) | 25.63 | RAM · JPEG 128.6 → 104.3 MiB. |
+| 2026-12-11 | Fox 2C `ac4ce37` | — | 88.34 | 104.3 → 101.1 (-3.1%) | 24.85 | RAM · JPEG 104.3 → 101.1 MiB. |
+| 2026-12-11 | Fox 3A `2e46307` | — | 88.34 | 101.1 → 95.2 (-5.8%) | 23.40 | RAM · JPEG 101.1 → 95.2 MiB. The standalone head was subsequently fused into Fox 5A. |
+| 2026-12-11 | Fox 5A `5721564` | 573 → 565 (-1.4%) | 87.10 | 91.9 → 88.8 (-3.4%) | 22.61 | RAM + speed · JPEG 91.9 → 88.8 MiB and 573 → 565 ms. |
+| 2026-12-11 | Fox 5D `5721564` | — | 87.10 | — | 22.61 | Cold-start speed · ST compile 10 → 7 ms. MT Wasm binary 4.1 → 2.6 MB. No quantified runtime RAM delta. |
+| 2026-12-11 | Fox 6 `af17476` | — | 87.10 | 95.4 → 88.2 (-7.5%) | 20.90 | RAM + speed · JPEG 95.4 → 88.2 MiB, live 327 → 313.8 ms. |
+| 2026-12-17 | 4.1b `e2800b9` | 576.3 → 530 (-8.0%) | 80.11 | — | 20.90 | Speed · JPEG 576.3 → 530.0 ms. |
+| 2026-12-17 | 4.2 `e2800b9` | 530 → 511 (-3.6%) | 77.24 | — | 20.90 | Speed · JPEG 530.0 → 511.0 ms. |
+| 2026-12-17 | 4.3 `e2800b9` | 511 → 466 (-8.8%) | 70.43 | — | 20.90 | Speed · JPEG 511.0 → 466.0 ms. |
+| 2026-12-17 | 4.4 `e2800b9` | 466 → 420.1 (-9.8%) | 63.50 | — | 20.90 | Speed · JPEG 466.0 → 420.1 ms. |
+| 2026-12-17 | 4.6 `fde1423` | — | 63.50 | — | 20.90 | RAM + speed · live heap −2.0 MiB to 51.31 MiB. New 1:2 cadence measured 135.2 ms per frame. |
+| 2026-12-17 | 4.13 `b9f41ac` | 423.4 → 417.2 (-1.5%) | 62.57 | 88.2 → 87.9 (-0.3%) | 20.83 | RAM + speed · JPEG 88.2 → 87.9 MiB and 423.4 → 417.2 ms. |
+| 2026-12-17 | 4.14 `493b99d` | — | 62.57 | — | 20.83 | Speed · tracked live frame 66.5 → 61.1 ms, 1:2 live 133.2 → 128.6 ms. No isolated JPEG latency pair in the ledger. |
+| 2026-12-17 | 4.15 `6cae523` | 418.6 → 404.1 (-3.5%) | 60.40 | — | 20.83 | Speed · JPEG 418.6 → 404.1 ms. |
+| 2026-12-17 | 4.16 `ecf643d` | 404.1 → 381.5 (-5.6%) | 57.02 | — | 20.83 | Speed · JPEG 404.1 → 381.5 ms on the Relaxed SIMD build. |
+| 2026-12-17 | 4.17 `e7954c6` | 381.5 → 357.9 (-6.2%) | 53.49 | — | 20.83 | Speed · JPEG 381.5 → 357.9 ms, including decode 132.0 → 105.8 ms. |
+| 2026-12-17 | 4.18 `8c83780` | — | 53.49 | — | 20.83 | Speed · headless Chromium live 172.5 → 138.3 ms (5.80 → 7.23 FPS) across the Phase 4B baseline and final builds. Scheduler-only gain is not isolated by that comparison. Final JPEG rerun: 354.7 ms and 88.0 MiB. |
+
+### Recovered end-to-end comparison
+
+I extracted the original frontend worker from `0f963e5` (parent `50471dd`) and paired it with the original FP32 models in `pinned-001`. I then ran the current Relaxed SIMD build with the final FP16 models, whose hashes match the Phase 4B results. Both runs used the same Node harness, all 13 JPEG fixtures, four Wasm threads, and `--no-heic`. Each endpoint was run once. Both passed score parity, no-water classification, and the heap-stability checks.
+
+| Metric | Original rerun | Current rerun | Change |
+| --- | ---: | ---: | ---: |
+| Mean JPEG-13 latency | 674.9 ms | 354.7 ms | −47.4% |
+| Wasm heap after the first 12 MP sample | 396.6 MiB | 88.0 MiB | −77.8% |
+
+These endpoint measurements capture the combined effect of all changes, including gains that the historical logs could not isolate by experiment. The historical Phase 4B JPEG-13 checkpoint was **423.4 → 357.9 ms** (−15.5%).
+
+## Gaps to settle before graphing
+
+- **Early JPEG RAM:** DataReader ends at 316.4 MiB, while dlmalloc starts at 324.6 MiB. FP16 has a matched live/ready RAM measurement, but its JPEG delta cannot be isolated from these records. Phase 3 decomposition ends at 611 ms, while Fox 1 starts at 602 ms.
+- **Fox JPEG RAM:** Fox 3A ends at 95.2 MiB, Fox 5A reports 91.9 → 88.8 MiB, and Fox 6 reports 95.4 → 88.2 MiB. The logs do not establish a common run or aggregation for these figures.
+- **Phase 4 JPEG speed:** 420.1 ms in the experiment run, 425.8 ms in Phase 4 final results, and 423.4 ms in the Phase 4B baseline are separate observations. The 417.2 → 418.6 ms gap across 4.14 also lacks an isolated JPEG A/B. The documented Phase 4B overall comparison is 423.4 → 357.9 ms.
+- **Original iPhone baseline:** The December 11 iPhone 13 Pro PWA measured about 812 ms median live capture and 330.5 MiB MT Wasm heap. Its timing includes camera and diagnostics overhead. The later Node JPEG timings and headless Chromium live timings need their own baselines.
+
+Sources: [Original iPhone trial](../migration-plan/pwa-ncnn-test-results.md), [Phase 3 ledger](phase-3-research-log.md), [Fox ledger](fox-experiment-log.md), [Phase 4 baseline](phase-4-baseline.md), [Phase 4 ledger](phase-4-experiment-log.md), [Phase 4 results](phase-4-results.md).
