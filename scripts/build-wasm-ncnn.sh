@@ -60,7 +60,7 @@ docker run --rm \
     -e LIBJPEG_TURBO_VER="${LIBJPEG_TURBO_VER}" \
     "${EMSDK_IMAGE}" \
     bash -euo pipefail -c '
-JOBS="$(nproc)"
+JOBS="${JOBS:-2}"
 BUILD_ROOT="/work/.private/wasm-build"
 OUT_DIR="/work/frontend/public/assets"
 JPEG_SRC="${BUILD_ROOT}/libjpeg-turbo-${LIBJPEG_TURBO_VER}"
