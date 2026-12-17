@@ -5,3 +5,7 @@ Always use short answers. Never answer more than 1 line unless otherwise specifi
 Always use human language in chat answers, make it understandable, concise, clear and brief.
 
 Always use table format to list multiple entities when forming an answer, unless otherwise prompted.
+
+## Build Safety
+
+Always cap parallel C++/Wasm builds to `-j2` (never unbounded `-j` on `ncnn` multi-ISA builds) to avoid host OOM crashes.

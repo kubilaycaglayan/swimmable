@@ -48,6 +48,7 @@ Every track **must** be implemented and measured **in isolation** against the im
 | **Measurement Protocol** | **3 independent fresh-process runs** (Node MT+ST via `scripts/test-wasm-ncnn-parity.mjs`, native server via `SWIMMABLE_PROFILE_LATENCY=1` + `scripts/native-server-benchmark.py` + `scripts/measure-server-resources.py`, Headless Chromium for browser tracks). Log every adopted **and** rejected experiment in [phase-4-experiment-log.md](phase-4-experiment-log.md). |
 | **Build & Functional Integrity** | Keep `index.tsx` untouched, `/admin` upload & live flows intact, non-admin zero-download isolation intact, `vitest` + `tsc --noEmit` + `vite build` green, and update SHA-256 checksums when `.wasm`/`.js`/model artifacts change. |
 | **Git Discipline** | One focused commit per adopted track (plus linear `frontend/` submodule commit when Wasm bundles or TS change). If a track fails any gate, revert code changes and commit only the experiment log entry. |
+| **Build Safety (OOM Guard)** | Always cap parallel C++/Wasm builds to `-j2` (never unbounded `-j` on `ncnn` multi-ISA builds, which can OOM the host). |
 
 ---
 
