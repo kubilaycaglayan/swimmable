@@ -1,0 +1,29 @@
+# Phase 4 Experiment Log — Latency & Live JIT Speedups
+
+**Baseline (`af17476`, 3-run avg, [phase-4-baseline.md](phase-4-baseline.md)):**
+- **MT (4T):** Live `720×1280` **328.4 ms** (3.05 FPS, 53.31 MiB) | HEIC 640px **401.5 ms** (2.49 FPS, 53.31 MiB) | HEIC Full **434.9 ms** (97.81 MiB) | JPEG 12MP **576.3 ms** (88.19 MiB) | All Photos (29) **489.1 ms** (873.0 ms CPU)
+- **ST (1T):** Live `720×1280` **469.5 ms** (2.13 FPS, 50.44 MiB) | HEIC 640px **599.2 ms** (1.67 FPS, 50.44 MiB) | HEIC Full **628.6 ms** (94.94 MiB) | JPEG 12MP **767.7 ms** (85.31 MiB) | All Photos (29) **682.9 ms** (693.7 ms CPU)
+
+**Guardrails:**
+- Photo upload (13 JPEGs + `IMG_7792.HEIC` full): `|Δscore| ≤ 0.01`, `100% no_water`, `0 B` heap growth, no RAM regression.
+- Live JIT mode (`live_jit=1`): `|Δscore| ≤ 0.02–0.03`, `100% no_water`, `0 B` heap growth, no RAM regression.
+
+---
+
+## Tracks & Results Ledger
+
+| Track | Hypothesis / Change | Status | Impact (MT 4T / ST 1T Latency, CPU, RAM, ΔScore) | Decision |
+| --- | --- | --- | --- | --- |
+| **4.1a** | `ConvDW3x3GELU_HWC` SIMD128 register-accumulated 3×3 + fast `tanh` GELU (`mask_layers.h`) | Done | MT ALL-29 `489.1→445.0 ms` (−9.0%), ST `682.9→647.9 ms` (−5.1%), 0 MiB RAM change, **BUT** `hf-IMG_8033.jpg` drifted to `Δ=0.0371` (`> 0.01`) | **Rejected** (superseded by 4.1b) |
+| **4.1b** | `ConvDW3x3GELU_HWC` SIMD128 register-accumulated 3×3 + exact FP32 Abramowitz-Stegun `erfc` GELU + contiguous row `memcpy` (`mask_layers.h`) | Done | MT: live `328.4→291.2 ms` (−11.3%), HEIC-640 `401.5→351.9 ms` (−12.4%), HEIC-full `434.9→384.5 ms` (−11.6%), JPEG `576.3→530.0 ms` (−8.0%), ALL-29 `489.1→440.8 ms` (−9.9%, CPU `873→829 ms`); ST ALL-29 `682.9→633.6 ms` (−7.2%); `max Δ=0.003513` (0.000000 extra drift), 0 MiB RAM change | **Adopted** |
+| **4.2** | `FusedTiledDecodeHead` explicit SIMD128 vectorization (`add_branch_row`, `wf3t` matmul, `ReLU + conv_44` dot product, `mask_layers.h`) | Done | MT: live `291.2→276.5 ms` (−15.8% vs base), HEIC-640 `351.9→331.5 ms` (−17.4%), HEIC-full `384.5→367.2 ms` (−15.6%), JPEG `530.0→511.0 ms` (−11.3%), ALL-29 `440.8→421.8 ms` (−13.8%, CPU `806.9 ms`); ST ALL-29 `633.6→612.1 ms` (−10.4%); `max Δ=0.003513`, 0 MiB RAM change | **Adopted** |
+| **4.3** | Enable `-fopenmp` for MT custom layers (`scripts/build-wasm-ncnn.sh` — `ConvDW3x3GELU_HWC` & `FusedTiledDecodeHead` were previously running 1T in MT!) | Done | MT: live `276.5→238.8 ms` (**−27.3% vs base, 4.19 FPS**), HEIC-640 `331.5→288.5 ms` (**−28.1%, 3.47 FPS**), HEIC-full `367.2→325.7 ms` (**−25.1%**), JPEG `511.0→466.0 ms` (**−19.1%**), ALL-29 `421.8→378.3 ms` (**−22.6%**, CPU `820.0 ms`); ST unchanged; `max Δ=0.003513`, 0 MiB RAM change | **Adopted** |
+| **4.4** | Barrier-free OpenMP + SIMD128 `resize_area_u8` (`resize_lean.cpp`) + `log_tab`/all-zero-black/int32 `crop_selector` (`crop_selector.cpp`) | Done | MT: live `238.8→233.7 ms` (−28.8%, 4.28 FPS), HEIC-640 `288.5→284.2 ms` (−29.2%, 3.52 FPS), HEIC-full `325.7→292.3 ms` (**−32.8%**), JPEG `466.0→420.1 ms` (**−27.1%**), ALL-29 `378.3→347.3 ms` (**−29.0%**); ST ALL-29 `612.9→598.7 ms` (−12.3%, CPU `609.1 ms`); `max Δ=0.003513`, 0 MiB RAM change | **Adopted** |
+| **4.5a** | `libjpeg-turbo` `1/2` DCT scale (`scale_num=1, scale_denom=2`) for ≥1600px JPEGs (`jpeg_lean.cpp`) | Done | MT JPEG `420.1→341.8 ms` (−78.3 ms), heap `88.2→60.4 MiB`, **BUT** failed parity (`max Δ=0.02014 > 0.01`, `no_water` mismatch) | **Rejected** |
+| **4.5b** | `JDCT_IFAST` + `do_fancy_upsampling=FALSE` on all JPEG decodes (`jpeg_lean.cpp`) | Done | MT JPEG `420.1→378.5 ms` (−41.6 ms), ST `679.2→634.0 ms` (−45.2 ms), **BUT** degraded 224×224 Q95 round-trip (`IMG_7792 Δ=0.0216`, JPEG `max Δ=0.0622 > 0.01`) | **Rejected** |
+| **4.5c** | `do_fancy_upsampling=FALSE` on `>224×224` JPEGs only (`jpeg_lean.cpp`) | Done | MT JPEG `420.1→381.0 ms` (−39.1 ms), ST `679.2→639.9 ms` (−39.3 ms), `IMG_7792` exact (`0.001422`), **BUT** 1 JPEG reached `max Δ=0.010999` (barely over strict `0.01`) | **Rejected** |
+| **4.5d** | `JDCT_IFAST` only on `>224×224` JPEGs (`jpeg_lean.cpp`) | Done | Only ~2 ms saved on JPEG, `max Δ=0.035033 > 0.01` | **Rejected** |
+| **4.6** | Live JIT Wasm fast path (`wasm_api.cpp`): `448×448` zero-copy RGBA input, `flags&2` skip 224×224 Q95 JPEG RT, `flags&4` cached-mask reuse (`50 KB`) | Done | MT Live JIT `448×448`: keyframe **275.0 ms** (3.64 FPS), tracked **65.3 ms** (15.3 FPS, 165 ms CPU), 1:2 cadence **135.2 ms (7.39 FPS)**, 1:3 cadence **117.8 ms (8.49 FPS)**, heap **51.31 MiB** (−2.0 MiB), `max Δ=0.0121` (`≤ 0.02–0.03` live gate); ST 1:2 **245.6 ms (4.07 FPS)**, heap **48.44 MiB**, `0 B` growth | **Adopted** |
+| **4.7a** | Recompile `libncnn.a` + worker with `-flto=thin -fno-math-errno -fno-trapping-math` | Done | MT ALL-29 `349.4→347.5 ms` (−1.9 ms noise, HEIC-full nm `24.6→34.4 ms`), ST ALL-29 `599.5→603.0 ms` (+3.5 ms slower); verified all active ncnn layers (`LayerNorm`, `MHA`, `Swish`, `Gemm`, `Conv`) already use SSE2→SIMD128 + OpenMP | **Rejected** |
+| **4.8** | Native browser `createImageBitmap(file, { imageOrientation: "from-image" })` + `OffscreenCanvas` decode → `predictRgba` with `predictJpeg` fallback (`frontend/src/lib/ncnn-inference.ts`) | Done | Bypasses software `libjpeg-turbo` Wasm decode (`132.5 ms` on 12MP JPEG → ~15–25 ms hardware ImageIO/Skia decode, matching ~290 ms RGBA Wasm path), handles EXIF & HEIC natively, unit-tested both native & fallback paths | **Adopted** |
+| **4.9** | `requestVideoFrameCallback` + `OffscreenCanvas` (with graceful fallbacks) + tightened 16×16 RGB global (`>12`) & 4×4 local patch (`>24`) motion guard (`frontend/src/lib/ncnn-inference.ts`) | Done | Syncs live grabs to decoded video frames without duplicate-frame polling; immediately re-segments on erratic pans/local water-region shifts; verified by 18/18 unit tests & production build | **Adopted** |

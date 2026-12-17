@@ -48,8 +48,8 @@ Target: **≤ 180 MiB total WebContent RAM** (Wasm heap **≤ 110–130 MiB**, d
 3. **Avoid full-res RGBA + RGB duplication:** Capture live camera at a bounded resolution (e.g., 448–640 px short edge instead of 720×1280 RGBA → RGB copy) and reuse pre-allocated scratch buffers in Wasm.
 4. **Tune thread count & stack size:** Test 2T vs 4T on mobile (fewer pthread stacks/arenas = lower RAM + less thermal throttling).
 
-### Phase 4 — Speed & Background JIT Camera Pipeline
-Target: **≤ 150–250 ms/frame (4–7 FPS) on current models**, pushing toward **≤ 100 ms (10 FPS)** with model/input optimization, while capping CPU/battery usage.
+### Phase 4 — Speed & Background JIT Camera Pipeline ([phase-4-baseline.md](phase-4-baseline.md) | [phase-4-experiment-log.md](phase-4-experiment-log.md) | [phase-4-results.md](phase-4-results.md))
+Target: **≤ 150–250 ms/frame (4–7 FPS) on current models**, pushing toward **≤ 100 ms (10 FPS)** with model/input optimization, while capping CPU/battery usage. Local verification complete (**MT 4T: 284.3 ms HEIC 640px, 290.3 ms HEIC Full, 425.8 ms JPEG 12MP, −28.6% across 29 photos with `0.000000` extra drift; Live JIT `448×448` 1:2 cadence: 135.1 ms / 7.40 FPS MT & 244.1 ms / 4.10 FPS ST at 51.3 / 48.4 MiB heap**).
 1. **Cut the ~484 ms non-model overhead:**
    - Remove per-frame diagnostic network uploads in JIT mode (buffer/sample asynchronously).
    - Skip the 224×224 Q95 JPEG encode/decode round-trip in live JIT mode (verify score delta first).
@@ -76,7 +76,7 @@ Target: **≤ 150–250 ms/frame (4–7 FPS) on current models**, pushing toward
 | **2** | **Archival Method** | Create and **push** git tag `archive/ort-pwa-experiment` to GitHub (parent + `frontend/`), add a brief restore note, then remove `onnxruntime-web` and unused paths from the active frontend. |
 | **3** | **Parity vs Speed/RAM** | **Pragmatic parity** — allow ≤ `0.01` score drift for FP16 weights and skipping the 224×224 Q95 JPEG round-trip in live JIT mode. |
 | **4** | **Target Device Floor** | **3 GB older phones** — strict ceiling of **≤ 180 MiB total WebContent RAM** (Wasm heap ≤ 110–130 MiB). |
-| **5** | **JIT Live-Camera UX** | Adaptive background loop (1 frame in-flight, ≤ 10 FPS cap, auto-pause on tab hidden/throttling); finalize Start/Stop vs auto-run UX in Phase 4. |
+| **5** | **JIT Live-Camera UX** | Auto-run immediately when camera opens with Pause/Resume & Stop Camera controls; 1 frame in-flight, `≤ 10 FPS` cap, motion-aware 1:2 keyframe/tracked cadence, auto-pause on tab hidden. |
 
 ---
 
