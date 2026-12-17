@@ -14,6 +14,8 @@ const assetsDir = getArg("--assets-dir", path.join(root, "frontend/public/assets
 const skipMulti = args.includes("--quick");
 const skipHeic = args.includes("--no-heic");
 const allowDrift = args.includes("--allow-drift");
+const useRsimd = args.includes("--rsimd");
+const variantSuffix = useRsimd ? "-rsimd" : "";
 
 const segParam = fs.readFileSync(path.join(modelDir, "segformer_b0_step1_448.ncnn.param"));
 const segBin = fs.readFileSync(path.join(modelDir, "segformer_b0_step1_448.ncnn.bin"));
@@ -97,8 +99,8 @@ function mib(bytes) {
 }
 
 async function initModule(variant, numThreads, useFp16) {
-  const jsPath = path.join(assetsDir, `ncnn-worker-${variant}.js`);
-  const wasmPath = path.join(assetsDir, `ncnn-worker-${variant}.wasm`);
+  const jsPath = path.join(assetsDir, `ncnn-worker-${variant}${variantSuffix}.js`);
+  const wasmPath = path.join(assetsDir, `ncnn-worker-${variant}${variantSuffix}.wasm`);
   if (!fs.existsSync(jsPath) || !fs.existsSync(wasmPath)) {
     throw new Error(`Missing Wasm bundle for ${variant} in ${assetsDir}`);
   }

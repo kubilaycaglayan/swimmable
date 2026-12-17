@@ -1,0 +1,36 @@
+diff --git a/src/layer/x86/x86_usability.h b/src/layer/x86/x86_usability.h
+index f487133..296b0a5 100644
+--- a/src/layer/x86/x86_usability.h
++++ b/src/layer/x86/x86_usability.h
+@@ -5,6 +5,9 @@
+ #define X86_USABILITY_H
+ 
+ #include <stdint.h>
++#if defined(__wasm_relaxed_simd__)
++#include <wasm_simd128.h>
++#endif
+ #if __SSE2__
+ #include <emmintrin.h>
+ #if __SSSE3__
+@@ -493,7 +496,9 @@ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v0, const __m128&
+ 
+ static NCNN_FORCEINLINE __m128 _mm_comp_fmadd_ps(const __m128& _a, const __m128& _b, const __m128& _c)
+ {
+-#if __FMA__
++#if defined(__wasm_relaxed_simd__)
++    return (__m128)wasm_f32x4_relaxed_madd((v128_t)_a, (v128_t)_b, (v128_t)_c);
++#elif __FMA__
+     return _mm_fmadd_ps(_a, _b, _c);
+ #elif __FMA4__
+     return _mm_macc_ps(_a, _b, _c);
+@@ -505,7 +510,9 @@ static NCNN_FORCEINLINE __m128 _mm_comp_fmadd_ps(const __m128& _a, const __m128&
+ static NCNN_FORCEINLINE __m128 _mm_comp_fnmadd_ps(const __m128& _a, const __m128& _b, const __m128& _c)
+ {
+     // return -a * b + c
+-#if __FMA__
++#if defined(__wasm_relaxed_simd__)
++    return (__m128)wasm_f32x4_relaxed_nmadd((v128_t)_a, (v128_t)_b, (v128_t)_c);
++#elif __FMA__
+     return _mm_fnmadd_ps(_a, _b, _c);
+ #elif __FMA4__
+     return _mm_nmacc_ps(_a, _b, _c);

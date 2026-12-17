@@ -55,10 +55,20 @@ JPEG_SRC="${BUILD_ROOT}/libjpeg-turbo-${LIBJPEG_TURBO_VER}"
 
 build_variant() {
     local VARIANT="$1" # st or mt
+    local SIMD_MODE="${2:-simd}" # simd or rsimd
     local THREAD_FLAGS=""
     local NCNN_THREAD_OPTS=""
     local LINK_THREAD_FLAGS=""
     local EXTRA_DEFINES=""
+    local SIMD_FLAGS="-msimd128"
+    local APP_FP_CONTRACT="-ffp-contract=off"
+    local SUFFIX=""
+
+    if [ "${SIMD_MODE}" = "rsimd" ]; then
+        SIMD_FLAGS="-msimd128 -mrelaxed-simd -ffp-contract=fast"
+        APP_FP_CONTRACT="-ffp-contract=fast"
+        SUFFIX="-rsimd"
+    fi
 
     if [ "${VARIANT}" = "mt" ]; then
         THREAD_FLAGS="-pthread -matomics -mbulk-memory"
@@ -86,10 +96,10 @@ build_variant() {
         cmake --install "${JPEG_BUILD}"
     fi
 
-    local NCNN_BUILD="${BUILD_ROOT}/ncnn-pruned-${VARIANT}"
-    local NCNN_INST="${BUILD_ROOT}/ncnn-pruned-inst-${VARIANT}"
+    local NCNN_BUILD="${BUILD_ROOT}/ncnn-pruned-${VARIANT}${SUFFIX}"
+    local NCNN_INST="${BUILD_ROOT}/ncnn-pruned-inst-${VARIANT}${SUFFIX}"
     if [ ! -f "${NCNN_INST}/lib/libncnn.a" ]; then
-        echo "=== Building pruned ncnn (${VARIANT}) ==="
+        echo "=== Building pruned ncnn (${VARIANT}${SUFFIX}) ==="
         emcmake cmake -S "${NCNN_SRC}" -B "${NCNN_BUILD}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="${NCNN_INST}" \
@@ -131,14 +141,14 @@ build_variant() {
             -DWITH_LAYER_celu=OFF -DWITH_LAYER_shrink=OFF -DWITH_LAYER_rmsnorm=OFF -DWITH_LAYER_spectrogram=OFF \
             -DWITH_LAYER_inversespectrogram=OFF -DWITH_LAYER_flip=OFF -DWITH_LAYER_rotaryembed=OFF \
             -DWITH_LAYER_swiglu=OFF \
-            -DCMAKE_C_FLAGS="-O3 -msimd128 ${THREAD_FLAGS}" \
-            -DCMAKE_CXX_FLAGS="-O3 -msimd128 ${THREAD_FLAGS}"
+            -DCMAKE_C_FLAGS="-O3 ${SIMD_FLAGS} ${THREAD_FLAGS}" \
+            -DCMAKE_CXX_FLAGS="-O3 ${SIMD_FLAGS} ${THREAD_FLAGS}"
         cmake --build "${NCNN_BUILD}" -j"${JOBS}"
         cmake --install "${NCNN_BUILD}"
     fi
 
-    echo "=== Linking ncnn-worker-${VARIANT}.{js,wasm} ==="
-    em++ -std=c++17 -O3 -msimd128 -ffp-contract=off -fexceptions -fno-rtti ${THREAD_FLAGS} ${EXTRA_DEFINES} \
+    echo "=== Linking ncnn-worker-${VARIANT}${SUFFIX}.{js,wasm} ==="
+    em++ -std=c++17 -O3 ${SIMD_FLAGS} ${APP_FP_CONTRACT} -fexceptions -fno-rtti ${THREAD_FLAGS} ${EXTRA_DEFINES} \
         -I/work/native/src \
         -I"${NCNN_INST}/include/ncnn" \
         -I"${JPEG_INST}/include" \
@@ -161,11 +171,13 @@ build_variant() {
         -sNO_EXIT_RUNTIME=1 \
         -sEXPORTED_FUNCTIONS="[\"_malloc\",\"_free\",\"_swm_init\",\"_swm_predict_jpeg\",\"_swm_predict_rgba\",\"_swm_reset_allocators\",\"_swm_clear_diagnostics\",\"_swm_get_memory_stats\",\"_swm_dispose\",\"_swm_result_ptr\",\"_swm_result_len\",\"_swm_error_ptr\",\"_swm_diag_mask448_ptr\",\"_swm_diag_mask448_len\",\"_swm_diag_mask224_ptr\",\"_swm_diag_mask224_len\",\"_swm_diag_jpeg_ptr\",\"_swm_diag_jpeg_len\"]" \
         -sEXPORTED_RUNTIME_METHODS="[\"HEAPU8\",\"UTF8ToString\"]" \
-        -o "${OUT_DIR}/ncnn-worker-${VARIANT}.js"
+        -o "${OUT_DIR}/ncnn-worker-${VARIANT}${SUFFIX}.js"
 }
 
-build_variant st
-build_variant mt
+build_variant st simd
+build_variant mt simd
+build_variant st rsimd
+build_variant mt rsimd
 ls -lh "${OUT_DIR}"/ncnn-worker-*.{js,wasm}
 '
 
