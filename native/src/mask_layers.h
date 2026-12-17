@@ -1427,17 +1427,25 @@ public:
             return -100;
         if ((c_in_ % kNB) != 0 || (c_hid_ % kNB) != 0) return -1;
 
-        // Pack w_up[H, C] -> w_up_p_[H/NB, C, NB]
-        w_up_p_.resize(size_t(c_hid_) * size_t(c_in_));
-        const float* wu = w_up;
-        for (int ob = 0; ob < c_hid_; ob += kNB) {
-            float* dst = w_up_p_.data() + size_t(ob) * size_t(c_in_);
-            for (int ic = 0; ic < c_in_; ++ic) {
-                for (int j = 0; j < kNB; ++j) {
-                    dst[size_t(ic) * kNB + j] = wu[size_t(ob + j) * size_t(c_in_) + size_t(ic)];
+        auto pack_w = [](const float* src, int rows, int cols, std::vector<WeightT>& dst_vec) {
+            dst_vec.resize(size_t(rows) * size_t(cols));
+            for (int ob = 0; ob < rows; ob += kNB) {
+                WeightT* dst = dst_vec.data() + size_t(ob) * size_t(cols);
+                for (int ic = 0; ic < cols; ++ic) {
+                    for (int j = 0; j < kNB; ++j) {
+                        const float v = src[size_t(ob + j) * size_t(cols) + size_t(ic)];
+#if defined(__AVX2__) && defined(__F16C__)
+                        dst[size_t(ic) * kNB + j] = uint16_t(_cvtss_sh(v, _MM_FROUND_TO_NEAREST_INT));
+#else
+                        dst[size_t(ic) * kNB + j] = v;
+#endif
+                    }
                 }
             }
-        }
+        };
+
+        // Pack w_up[H, C] -> w_up_p_[H/NB, C, NB] (FP16 on AVX2+F16C, BF16 on Wasm SIMD128)
+        pack_w(w_up, c_hid_, c_in_, w_up_p_);
         // Transpose w_dw[H, 9] -> w_dw_t_[9, H]
         w_dw_t_.resize(size_t(9) * size_t(c_hid_));
         const float* wd = w_dw;
@@ -1447,16 +1455,7 @@ public:
             }
         }
         // Pack w_down[C, H] -> w_down_p_[C/NB, H, NB]
-        w_down_p_.resize(size_t(c_in_) * size_t(c_hid_));
-        const float* wdn = w_down;
-        for (int ob = 0; ob < c_in_; ob += kNB) {
-            float* dst = w_down_p_.data() + size_t(ob) * size_t(c_hid_);
-            for (int ih = 0; ih < c_hid_; ++ih) {
-                for (int j = 0; j < kNB; ++j) {
-                    dst[size_t(ih) * kNB + j] = wdn[size_t(ob + j) * size_t(c_hid_) + size_t(ih)];
-                }
-            }
-        }
+        pack_w(w_down, c_in_, c_hid_, w_down_p_);
         return 0;
     }
 
@@ -1475,17 +1474,17 @@ public:
         const float* in_ptr = in;
         const float* res_ptr = res;
         float* out_ptr = out;
-        const float* wup = w_up_p_.data();
+        const WeightT* wup = w_up_p_.data();
         const float* bup = b_up_;
         const float* wdw = w_dw_t_.data();
         const float* bdw = b_dw_;
-        const float* wdn = w_down_p_.data();
+        const WeightT* wdn = w_down_p_.data();
         const float* bdn = b_down_;
 
         auto gemm_row = [](const float* src, const float* res_opt, float* dst, int np, int K, int N,
-                           const float* wp, const float* bp) {
+                           const WeightT* wp, const float* bp) {
             int p = 0;
-#ifdef __AVX2__
+#if defined(__AVX2__) && defined(__F16C__)
             for (; p + 3 < np; p += 4) {
                 const float* s0 = src + size_t(p + 0) * K;
                 const float* s1 = src + size_t(p + 1) * K;
@@ -1510,10 +1509,10 @@ public:
                     __m256 a21 = r2 ? _mm256_add_ps(b1, _mm256_loadu_ps(r2 + ob + 8)) : b1;
                     __m256 a30 = r3 ? _mm256_add_ps(b0, _mm256_loadu_ps(r3 + ob + 0)) : b0;
                     __m256 a31 = r3 ? _mm256_add_ps(b1, _mm256_loadu_ps(r3 + ob + 8)) : b1;
-                    const float* w = wp + size_t(ob) * size_t(K);
+                    const uint16_t* w = wp + size_t(ob) * size_t(K);
                     for (int k = 0; k < K; ++k, w += 16) {
-                        __m256 w0 = _mm256_loadu_ps(w + 0);
-                        __m256 w1 = _mm256_loadu_ps(w + 8);
+                        __m256 w0 = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 0)));
+                        __m256 w1 = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 8)));
                         __m256 v0 = _mm256_broadcast_ss(s0 + k);
                         __m256 v1 = _mm256_broadcast_ss(s1 + k);
                         __m256 v2 = _mm256_broadcast_ss(s2 + k);
@@ -1544,11 +1543,11 @@ public:
                         a0 = _mm256_add_ps(a0, _mm256_loadu_ps(r0 + ob + 0));
                         a1 = _mm256_add_ps(a1, _mm256_loadu_ps(r0 + ob + 8));
                     }
-                    const float* w = wp + size_t(ob) * size_t(K);
+                    const uint16_t* w = wp + size_t(ob) * size_t(K);
                     for (int k = 0; k < K; ++k, w += 16) {
                         __m256 v0 = _mm256_broadcast_ss(s0 + k);
-                        a0 = swimmable_simd::fmadd256_ps(v0, _mm256_loadu_ps(w + 0), a0);
-                        a1 = swimmable_simd::fmadd256_ps(v0, _mm256_loadu_ps(w + 8), a1);
+                        a0 = swimmable_simd::fmadd256_ps(v0, _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 0))), a0);
+                        a1 = swimmable_simd::fmadd256_ps(v0, _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + 8))), a1);
                     }
                     _mm256_storeu_ps(d0 + ob + 0, a0); _mm256_storeu_ps(d0 + ob + 8, a1);
                 }
@@ -1629,7 +1628,7 @@ public:
                 for (int ob = 0; ob < N; ob += kNB) {
                     float acc[kNB];
                     for (int j = 0; j < kNB; ++j) acc[j] = bp[ob + j] + (r0 ? r0[ob + j] : 0.f);
-                    const float* w = wp + size_t(ob) * size_t(K);
+                    const WeightT* w = wp + size_t(ob) * size_t(K);
                     for (int k = 0; k < K; ++k, w += kNB) {
                         const float v = s0[k];
                         for (int j = 0; j < kNB; ++j) acc[j] += v * w[j];
@@ -1823,19 +1822,21 @@ public:
     }
 
 private:
-#ifdef __AVX2__
+#if defined(__AVX2__) && defined(__F16C__)
     static constexpr int kNB = 16;
+    using WeightT = uint16_t;
 #else
     static constexpr int kNB = 8;
+    using WeightT = float;
 #endif
     int c_in_ = 32;
     int c_hid_ = 128;
     int side_ = 112;
-    std::vector<float> w_up_p_;
+    std::vector<WeightT> w_up_p_;
     ncnn::Mat b_up_;
     std::vector<float> w_dw_t_;
     ncnn::Mat b_dw_;
-    std::vector<float> w_down_p_;
+    std::vector<WeightT> w_down_p_;
     ncnn::Mat b_down_;
 };
 DEFINE_LAYER_CREATOR(MixFFN_HWC)
