@@ -733,3 +733,134 @@ private:
     std::vector<float> w_hwc_;
 };
 DEFINE_LAYER_CREATOR(SRConvLN_HWC)
+
+// In-place pack4/pack1-native Squeeze-and-Excitation block (GAP -> FC1 -> Swish -> FC2 -> Sigmoid -> Mul).
+// Replaces 6 layers x 16 = 96 layers in EfficientNet regressor with 16 in-place layers and 0 .bin byte changes.
+class SEBlockSwish : public ncnn::Layer {
+public:
+    SEBlockSwish() { one_blob_only = true; support_inplace = true; support_packing = true; }
+    int load_param(const ncnn::ParamDict& pd) override {
+        channels_ = pd.get(0, 32);
+        mid_ = pd.get(1, 8);
+        return 0;
+    }
+    int load_model(const ncnn::ModelBin& mb) override {
+        w1_ = mb.load(mid_ * channels_, 0);
+        b1_ = mb.load(mid_, 1);
+        w2_ = mb.load(channels_ * mid_, 0);
+        b2_ = mb.load(channels_, 1);
+        if (w1_.empty() || b1_.empty() || w2_.empty() || b2_.empty()) return -100;
+        return 0;
+    }
+    int forward_inplace(ncnn::Mat& blob, const ncnn::Option& opt) const override {
+        const int ep = blob.elempack;
+        if (blob.dims != 3 || (ep != 1 && ep != 4)) return -1;
+        const int C = blob.c * ep;
+        if (C != channels_) return -1;
+        const int hw = blob.w * blob.h;
+        const float inv_hw = 1.f / float(hw);
+
+        alignas(16) float gap[1280];
+        if (ep == 4) {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < blob.c; ++q) {
+                const float* p = blob.channel(q);
+#ifdef __wasm_simd128__
+                v128_t acc = wasm_f32x4_splat(0.f);
+                for (int i = 0; i < hw; ++i) {
+                    acc = wasm_f32x4_add(acc, wasm_v128_load(p + i * 4));
+                }
+                acc = wasm_f32x4_mul(acc, wasm_f32x4_splat(inv_hw));
+                wasm_v128_store(gap + q * 4, acc);
+#else
+                float s0 = 0.f, s1 = 0.f, s2 = 0.f, s3 = 0.f;
+                for (int i = 0; i < hw; ++i) {
+                    s0 += p[i * 4 + 0]; s1 += p[i * 4 + 1]; s2 += p[i * 4 + 2]; s3 += p[i * 4 + 3];
+                }
+                gap[q * 4 + 0] = s0 * inv_hw; gap[q * 4 + 1] = s1 * inv_hw;
+                gap[q * 4 + 2] = s2 * inv_hw; gap[q * 4 + 3] = s3 * inv_hw;
+#endif
+            }
+        } else {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < C; ++q) {
+                const float* p = blob.channel(q);
+                float s = 0.f;
+                for (int i = 0; i < hw; ++i) s += p[i];
+                gap[q] = s * inv_hw;
+            }
+        }
+
+        // FC1 + Swish (C -> mid)
+        alignas(16) float hidden[64];
+        const float* w1p = w1_;
+        const float* b1p = b1_;
+        for (int m = 0; m < mid_; ++m) {
+            const float* wm = w1p + size_t(m) * size_t(C);
+            float sum = b1p[m];
+            int c = 0;
+#ifdef __wasm_simd128__
+            v128_t acc = wasm_f32x4_splat(0.f);
+            for (; c + 3 < C; c += 4) {
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(gap + c), wasm_v128_load(wm + c)));
+            }
+            sum += wasm_f32x4_extract_lane(acc, 0) + wasm_f32x4_extract_lane(acc, 1) +
+                   wasm_f32x4_extract_lane(acc, 2) + wasm_f32x4_extract_lane(acc, 3);
+#endif
+            for (; c < C; ++c) sum += gap[c] * wm[c];
+            hidden[m] = sum / (1.f + std::exp(-sum));
+        }
+
+        // FC2 + Sigmoid (mid -> C)
+        alignas(16) float scale[1280];
+        const float* w2p = w2_;
+        const float* b2p = b2_;
+        for (int c = 0; c < C; ++c) {
+            const float* wc = w2p + size_t(c) * size_t(mid_);
+            float sum = b2p[c];
+            int m = 0;
+#ifdef __wasm_simd128__
+            v128_t acc = wasm_f32x4_splat(0.f);
+            for (; m + 3 < mid_; m += 4) {
+                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(hidden + m), wasm_v128_load(wc + m)));
+            }
+            sum += wasm_f32x4_extract_lane(acc, 0) + wasm_f32x4_extract_lane(acc, 1) +
+                   wasm_f32x4_extract_lane(acc, 2) + wasm_f32x4_extract_lane(acc, 3);
+#endif
+            for (; m < mid_; ++m) sum += hidden[m] * wc[m];
+            scale[c] = 1.f / (1.f + std::exp(-sum));
+        }
+
+        // In-place channel-wise multiply
+        if (ep == 4) {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < blob.c; ++q) {
+                float* p = blob.channel(q);
+#ifdef __wasm_simd128__
+                const v128_t vs = wasm_v128_load(scale + q * 4);
+                for (int i = 0; i < hw; ++i) {
+                    wasm_v128_store(p + i * 4, wasm_f32x4_mul(wasm_v128_load(p + i * 4), vs));
+                }
+#else
+                const float s0 = scale[q * 4 + 0], s1 = scale[q * 4 + 1], s2 = scale[q * 4 + 2], s3 = scale[q * 4 + 3];
+                for (int i = 0; i < hw; ++i) {
+                    p[i * 4 + 0] *= s0; p[i * 4 + 1] *= s1; p[i * 4 + 2] *= s2; p[i * 4 + 3] *= s3;
+                }
+#endif
+            }
+        } else {
+            #pragma omp parallel for num_threads(opt.num_threads)
+            for (int q = 0; q < C; ++q) {
+                float* p = blob.channel(q);
+                const float s = scale[q];
+                for (int i = 0; i < hw; ++i) p[i] *= s;
+            }
+        }
+        return 0;
+    }
+private:
+    int channels_ = 32;
+    int mid_ = 8;
+    ncnn::Mat w1_, b1_, w2_, b2_;
+};
+DEFINE_LAYER_CREATOR(SEBlockSwish)
