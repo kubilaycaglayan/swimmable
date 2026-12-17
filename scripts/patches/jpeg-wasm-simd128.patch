@@ -1,0 +1,121 @@
+--- a/src/jdcolor.c	2024-12-12 20:46:51.000000000 +0000
++++ b/src/jdcolor.c	2026-12-17 10:34:09.642244576 +0000
+@@ -17,6 +17,9 @@
+ #define JPEG_INTERNALS
+ #include "jinclude.h"
+ #include "jpeglib.h"
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+ #include "jsimd.h"
+ #include "jsamplecomp.h"
+ 
+--- a/src/jdcolext.c	2024-12-12 20:46:51.000000000 +0000
++++ b/src/jdcolext.c	2026-12-17 10:34:51.215712744 +0000
+@@ -53,7 +53,52 @@
+     inptr2 = input_buf[2][input_row];
+     input_row++;
+     outptr = *output_buf++;
+-    for (col = 0; col < num_cols; col++) {
++    col = 0;
++#if defined(__wasm_simd128__) && RGB_PIXELSIZE == 3 && RGB_RED == 0 && RGB_GREEN == 1 && RGB_BLUE == 2
++    {
++      const v128_t v128 = wasm_i32x4_splat(128);
++      const v128_t vhalf = wasm_i32x4_splat(32768);
++      const v128_t vcrr = wasm_i32x4_splat(91881);
++      const v128_t vcbb = wasm_i32x4_splat(116130);
++      const v128_t vcrg = wasm_i32x4_splat(-46802);
++      const v128_t vcbg = wasm_i32x4_splat(-22554);
++      for (; col + 8 <= num_cols; col += 8) {
++        const v128_t vy16 = wasm_u16x8_load8x8(inptr0 + col);
++        const v128_t vcb16 = wasm_u16x8_load8x8(inptr1 + col);
++        const v128_t vcr16 = wasm_u16x8_load8x8(inptr2 + col);
++
++        const v128_t y0 = wasm_u32x4_extend_low_u16x8(vy16);
++        const v128_t y1 = wasm_u32x4_extend_high_u16x8(vy16);
++        const v128_t cb0 = wasm_i32x4_sub(wasm_u32x4_extend_low_u16x8(vcb16), v128);
++        const v128_t cb1 = wasm_i32x4_sub(wasm_u32x4_extend_high_u16x8(vcb16), v128);
++        const v128_t cr0 = wasm_i32x4_sub(wasm_u32x4_extend_low_u16x8(vcr16), v128);
++        const v128_t cr1 = wasm_i32x4_sub(wasm_u32x4_extend_high_u16x8(vcr16), v128);
++
++        const v128_t r0 = wasm_i32x4_add(y0, wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_mul(vcrr, cr0), vhalf), 16));
++        const v128_t r1 = wasm_i32x4_add(y1, wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_mul(vcrr, cr1), vhalf), 16));
++        const v128_t g0 = wasm_i32x4_add(y0, wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(wasm_i32x4_mul(vcbg, cb0), wasm_i32x4_mul(vcrg, cr0)), vhalf), 16));
++        const v128_t g1 = wasm_i32x4_add(y1, wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_add(wasm_i32x4_mul(vcbg, cb1), wasm_i32x4_mul(vcrg, cr1)), vhalf), 16));
++        const v128_t b0 = wasm_i32x4_add(y0, wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_mul(vcbb, cb0), vhalf), 16));
++        const v128_t b1 = wasm_i32x4_add(y1, wasm_i32x4_shr(wasm_i32x4_add(wasm_i32x4_mul(vcbb, cb1), vhalf), 16));
++
++        const v128_t r16 = wasm_i16x8_narrow_i32x4(r0, r1);
++        const v128_t g16 = wasm_i16x8_narrow_i32x4(g0, g1);
++        const v128_t b16 = wasm_i16x8_narrow_i32x4(b0, b1);
++        const v128_t rg8 = wasm_u8x16_narrow_i16x8(r16, g16); /* r0..r7, g0..g7 */
++        const v128_t b8  = wasm_u8x16_narrow_i16x8(b16, b16); /* b0..b7, b0..b7 */
++
++        /* Interleave 8 RGB pixels into 24 bytes: first 16 bytes + last 8 bytes */
++        const v128_t out0 = wasm_i8x16_shuffle(rg8, b8,
++            0, 8, 16,  1, 9, 17,  2, 10, 18,  3, 11, 19,  4, 12, 20,  5);
++        const v128_t out1 = wasm_i8x16_shuffle(rg8, b8,
++            13, 21,  6, 14, 22,  7, 15, 23,  0, 0, 0, 0, 0, 0, 0, 0);
++        wasm_v128_store(outptr, out0);
++        wasm_v128_store64_lane(outptr + 16, out1, 0);
++        outptr += 24;
++      }
++    }
++#endif
++    for (; col < num_cols; col++) {
+       y  = inptr0[col];
+       cb = inptr1[col];
+       cr = inptr2[col];
+--- a/src/jdsample.c	2024-12-12 20:46:51.000000000 +0000
++++ b/src/jdsample.c	2026-12-17 10:34:28.660458744 +0000
+@@ -28,6 +28,9 @@
+ #include "jinclude.h"
+ #include "jdsample.h"
+ #include "jsimd.h"
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+ #include "jpegapicomp.h"
+ 
+ 
+@@ -390,7 +393,39 @@
+       *outptr++ = (_JSAMPLE)((thiscolsum * 3 + nextcolsum + 7) >> 4);
+       lastcolsum = thiscolsum;  thiscolsum = nextcolsum;
+ 
+-      for (colctr = compptr->downsampled_width - 2; colctr > 0; colctr--) {
++      colctr = compptr->downsampled_width - 2;
++#if defined(__wasm_simd128__) && BITS_IN_JSAMPLE == 8
++      if (colctr >= 8) {
++        const v128_t v3 = wasm_i16x8_splat(3);
++        const v128_t v8 = wasm_i16x8_splat(8);
++        const v128_t v7 = wasm_i16x8_splat(7);
++        const _JSAMPLE *p0 = inptr0 - 2; /* points to index 0 (lastcolsum) */
++        const _JSAMPLE *p1 = inptr1 - 2;
++        while (colctr >= 8) {
++          /* Load 8 elements for last (p+0), this (p+1), next (p+2) */
++          const v128_t s_last = wasm_i16x8_add(wasm_i16x8_mul(wasm_u16x8_load8x8(p0), v3), wasm_u16x8_load8x8(p1));
++          const v128_t s_this = wasm_i16x8_add(wasm_i16x8_mul(wasm_u16x8_load8x8(p0 + 1), v3), wasm_u16x8_load8x8(p1 + 1));
++          const v128_t s_next = wasm_i16x8_add(wasm_i16x8_mul(wasm_u16x8_load8x8(p0 + 2), v3), wasm_u16x8_load8x8(p1 + 2));
++          const v128_t t3 = wasm_i16x8_mul(s_this, v3);
++          const v128_t even = wasm_u16x8_shr(wasm_i16x8_add(wasm_i16x8_add(t3, s_last), v8), 4);
++          const v128_t odd  = wasm_u16x8_shr(wasm_i16x8_add(wasm_i16x8_add(t3, s_next), v7), 4);
++          const v128_t eo8 = wasm_u8x16_narrow_i16x8(even, odd); /* e0..e7, o0..o7 */
++          const v128_t interleaved = wasm_i8x16_shuffle(eo8, eo8,
++              0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15);
++          wasm_v128_store(outptr, interleaved);
++          outptr += 16;
++          p0 += 8;
++          p1 += 8;
++          inptr0 += 8;
++          inptr1 += 8;
++          colctr -= 8;
++        }
++        /* Restore scalar state for tail */
++        lastcolsum = p0[0] * 3 + p1[0];
++        thiscolsum = p0[1] * 3 + p1[1];
++      }
++#endif
++      for (; colctr > 0; colctr--) {
+         /* General case: 3/4 * nearer pixel + 1/4 * further pixel in each */
+         /* dimension, thus 9/16, 3/16, 3/16, 1/16 overall */
+         nextcolsum = (*inptr0++) * 3 + (*inptr1++);

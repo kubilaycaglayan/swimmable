@@ -40,6 +40,18 @@ if [ ! -f "${BUILD_ROOT}/libjpeg-turbo-${LIBJPEG_TURBO_VER}/CMakeLists.txt" ]; t
         | tar -xz -C "${BUILD_ROOT}"
 fi
 
+# Apply reproducible libjpeg-turbo patches idempotently
+JPEG_HOST_SRC="${BUILD_ROOT}/libjpeg-turbo-${LIBJPEG_TURBO_VER}"
+for PATCH_FILE in "${ROOT_DIR}/scripts/patches"/jpeg-*.patch; do
+    [ -f "${PATCH_FILE}" ] || continue
+    if patch --dry-run -s -R -p1 -d "${JPEG_HOST_SRC}" < "${PATCH_FILE}" >/dev/null 2>&1; then
+        : # already applied
+    else
+        echo "Applying libjpeg-turbo patch: $(basename "${PATCH_FILE}")"
+        patch -p1 -d "${JPEG_HOST_SRC}" < "${PATCH_FILE}"
+    fi
+done
+
 docker run --rm \
     -u "$(id -u):$(id -g)" \
     -v "${ROOT_DIR}:/work" \
