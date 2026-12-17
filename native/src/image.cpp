@@ -1,4 +1,6 @@
+#include <atomic>
 #include "image.h"
+#include "jpeg_rst_parallel.h"
 #include "latency_profile.h"
 #include <cstdio>
 #include <cstdlib>
@@ -137,6 +139,166 @@ Image decode_jpeg(const std::string& path) {
         jpeg_destroy_decompress(&decoder);std::fclose(file);throw std::runtime_error("image_dimensions_invalid");
     }
     const bool cmyk=decoder.jpeg_color_space==JCS_CMYK || decoder.jpeg_color_space==JCS_YCCK;
+    // P25: Parallel DRI/RST multi-threaded decode for iPhone baseline JPEGs (auto-fallback when DRI==0)
+    if(!cmyk && decoder.restart_interval>0 && !decoder.progressive_mode && decoder.num_components==3 &&
+       (orient==1 || orient==4 || orient>=5)) {
+        std::fseek(file,0,SEEK_END);
+        const long fsize=std::ftell(file);
+        std::fseek(file,0,SEEK_SET);
+        if(fsize>0 && fsize<=50000000) {
+            std::vector<uint8_t> raw_bytes(static_cast<size_t>(fsize));
+            if(std::fread(raw_bytes.data(),1,size_t(fsize),file)==size_t(fsize)) {
+                RstIndex rst;
+                if(parse_jpeg_rst_index(raw_bytes.data(),raw_bytes.size(),rst)) {
+                    const auto bands=partition_rst_bands(rst,6);
+                    if(bands.size()>=2) {
+                        const int w=rst.src_w, h=rst.src_h;
+                        jpeg_destroy_decompress(&decoder);
+                        std::fclose(file);
+                        result.width=orient>=5?h:w;
+                        result.height=orient>=5?w:h;
+                        const size_t src_row_bytes=size_t(w)*3u;
+                        const size_t dst_row_bytes=size_t(result.width)*3u;
+                        const bool stream_seg=(w>448 && h>448);
+                        std::vector<AreaSpan> seg_spans;
+                        std::vector<RowTarget> seg_targets;
+                        std::vector<float> seg_accum;
+                        if(stream_seg) {
+                            const bool flip_span=(orient>=5) ? (orient==7 || orient==8) : false;
+                            build_area_spans(w,448,flip_span,seg_spans);
+                            build_row_targets(h,448,seg_targets);
+                            seg_accum.assign(448u*448u*3u,0.f);
+                        }
+                        { SWIM_PROFILE("jpeg_rgb_allocate"); result.pixels.resize(size_t(w)*size_t(h)*3u); }
+                        std::mutex seg_mu;
+                        std::atomic<bool> any_error{false};
+                        const bool flip_y=(orient==7 || orient==8 || orient==4);
+                        const bool reverse_x=(orient==6 || orient==7);
+                        {
+                            SWIM_PROFILE("jpeg_rst_parallel_decode");
+                            auto decode_band=[&](size_t bidx) {
+                                const RstBand& band=bands[bidx];
+                                const int band_h=band.y1-band.y0;
+                                std::vector<uint8_t> hdr(raw_bytes.begin(),raw_bytes.begin()+ptrdiff_t(rst.sos_data_offset));
+                                hdr[rst.sof0_height_offset]=uint8_t((band_h>>8)&0xFF);
+                                hdr[rst.sof0_height_offset+1]=uint8_t(band_h&0xFF);
+
+                                jpeg_decompress_struct bdec{};
+                                Error berr{};
+                                bdec.err=jpeg_std_error(&berr.base);
+                                berr.base.error_exit=fail;
+                                if(setjmp(berr.jump)) {
+                                    jpeg_destroy_decompress(&bdec);
+                                    any_error.store(true);
+                                    return;
+                                }
+                                jpeg_create_decompress(&bdec);
+                                ChunkedJpegSource bsrc{};
+                                ChunkedJpegSource::attach(&bdec,&bsrc,hdr.data(),hdr.size(),
+                                    raw_bytes.data()+band.slice_start,band.slice_end-band.slice_start);
+                                jpeg_read_header(&bdec,TRUE);
+                                bdec.out_color_space=JCS_RGB;
+                                jpeg_start_decompress(&bdec);
+
+                                constexpr int kTile=32;
+                                std::vector<uint8_t> tile(orient>=5 ? size_t(std::min(band_h,kTile))*src_row_bytes : 0);
+                                std::vector<float> seg_tmp(stream_seg ? 448u*3u : 0);
+                                JSAMPROW ptrs[kTile];
+
+                                // Determine interior vs boundary seg target indices for lock-free accumulation
+                                int safe_lo=-1, safe_hi=-1;
+                                if(stream_seg) {
+                                    const int m_first=reverse_x ? (h-1-(band.y1-1)) : (orient==4 ? (h-1-(band.y1-1)) : band.y0);
+                                    const int m_last=reverse_x ? (h-1-band.y0) : (orient==4 ? (h-1-band.y0) : (band.y1-1));
+                                    const int lo_d=seg_targets[size_t(m_first)].count ? seg_targets[size_t(m_first)].d[0] : 0;
+                                    const int hi_d=seg_targets[size_t(m_last)].count ? seg_targets[size_t(m_last)].d[seg_targets[size_t(m_last)].count-1] : 447;
+                                    safe_lo=lo_d+1;
+                                    safe_hi=hi_d-1;
+                                }
+
+                                auto accum_row=[&](const uint8_t* row_ptr,int src_y) {
+                                    const int mapped_y=(orient>=5 ? (reverse_x ? (h-1-src_y) : src_y) : (flip_y ? (h-1-src_y) : src_y));
+                                    const RowTarget& rt=seg_targets[size_t(mapped_y)];
+                                    if(rt.count==0) return;
+                                    decimate_row_rgb(row_ptr,seg_spans.data(),448,seg_tmp.data());
+                                    for(int k=0;k<rt.count;++k) {
+                                        const int idx_d=rt.d[k];
+                                        const float beta=rt.w[k];
+                                        const bool need_lock=(idx_d<safe_lo || idx_d>safe_hi);
+                                        std::unique_lock<std::mutex> lk(seg_mu,std::defer_lock);
+                                        if(need_lock) lk.lock();
+                                        if(orient<5) {
+                                            float* dst=seg_accum.data()+size_t(idx_d)*448u*3u;
+                                            for(int j=0;j<448*3;++j) dst[j]+=seg_tmp[j]*beta;
+                                        } else {
+                                            for(int dy=0;dy<448;++dy) {
+                                                float* dst=seg_accum.data()+(size_t(dy)*448u+size_t(idx_d))*3u;
+                                                dst[0]+=seg_tmp[dy*3+0]*beta;
+                                                dst[1]+=seg_tmp[dy*3+1]*beta;
+                                                dst[2]+=seg_tmp[dy*3+2]*beta;
+                                            }
+                                        }
+                                    }
+                                };
+
+                                const ptrdiff_t src_step=reverse_x ? -ptrdiff_t(src_row_bytes) : ptrdiff_t(src_row_bytes);
+                                while(int(bdec.output_scanline)<band_h) {
+                                    const int local_first=int(bdec.output_scanline);
+                                    const int count=std::min(kTile,band_h-local_first);
+                                    const int global_first=band.y0+local_first;
+                                    if(orient>=5) {
+                                        for(int y=0;y<count;++y) ptrs[y]=tile.data()+size_t(y)*src_row_bytes;
+                                        int read=0;
+                                        while(read<count) read+=jpeg_read_scanlines(&bdec,ptrs+read,count-read);
+                                        const int ox_start=reverse_x ? h-global_first-count : global_first;
+                                        const int start_row=reverse_x ? count-1 : 0;
+                                        for(int x=0;x<w;++x) {
+                                            const int oy=flip_y ? w-1-x : x;
+                                            const uint8_t* src=tile.data()+size_t(start_row)*src_row_bytes+size_t(x)*3;
+                                            uint8_t* dst=result.pixels.data()+size_t(oy)*dst_row_bytes+size_t(ox_start)*3;
+                                            for(int i=0;i<count;++i) {
+                                                dst[0]=src[0]; dst[1]=src[1]; dst[2]=src[2];
+                                                dst+=3; src+=src_step;
+                                            }
+                                        }
+                                        if(stream_seg) {
+                                            for(int i=0;i<count;++i) accum_row(tile.data()+size_t(i)*src_row_bytes,global_first+i);
+                                        }
+                                    } else {
+                                        for(int y=0;y<count;++y) {
+                                            const int oy=flip_y ? (h-1-(global_first+y)) : (global_first+y);
+                                            ptrs[y]=result.pixels.data()+size_t(oy)*dst_row_bytes;
+                                        }
+                                        int read=0;
+                                        while(read<count) read+=jpeg_read_scanlines(&bdec,ptrs+read,count-read);
+                                        if(stream_seg) {
+                                            for(int i=0;i<count;++i) accum_row(ptrs[i],global_first+i);
+                                        }
+                                    }
+                                }
+                                jpeg_finish_decompress(&bdec);
+                                jpeg_destroy_decompress(&bdec);
+                            };
+                            std::vector<std::thread> workers;
+                            workers.reserve(bands.size()-1);
+                            for(size_t b=1;b<bands.size();++b) workers.emplace_back(decode_band,b);
+                            decode_band(0);
+                            for(auto& th : workers) th.join();
+                        }
+                        if(any_error.load()) throw std::runtime_error("jpeg_rst_decode_failed");
+                        if(stream_seg) {
+                            result.seg448.resize(448u*448u*3u);
+                            for(size_t i=0;i<result.seg448.size();++i) {
+                                const int v=int(std::lrintf(seg_accum[i]));
+                                result.seg448[i]=uint8_t(v<0?0:(v>255?255:v));
+                            }
+                        }
+                        return result;
+                    }
+                }
+            }
+        }
+    }
     decoder.out_color_space=cmyk?JCS_CMYK:JCS_RGB;
     { SWIM_PROFILE("jpeg_start_decompress"); jpeg_start_decompress(&decoder); }
     int w=decoder.output_width,h=decoder.output_height;
