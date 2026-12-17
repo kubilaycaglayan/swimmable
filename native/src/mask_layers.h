@@ -1,5 +1,6 @@
 #pragma once
 #include <layer.h>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #ifdef __wasm_simd128__
@@ -353,10 +354,16 @@ public:
         const bool preinterp_f0 = (mid_c_ == 256 && f0.w <= 16 && f0.c * ep0 == mid_c_);
         const bool preinterp_f1 = (mid_c_ == 256 && f1.w <= 32 && f1.c * ep1 == mid_c_);
 
-        #pragma omp parallel for num_threads(opt.num_threads)
-        for (int dy = 0; dy < dh; ++dy) {
+        std::atomic<int> next_dy{0};
+        #pragma omp parallel num_threads(opt.num_threads)
+        {
             alignas(32) float v0_row[16 * 256];
             alignas(32) float v1_row[32 * 256];
+            while (true) {
+                const int dy_start = next_dy.fetch_add(4, std::memory_order_relaxed);
+                if (dy_start >= dh) break;
+                const int dy_end = std::min(dy_start + 4, dh);
+                for (int dy = dy_start; dy < dy_end; ++dy) {
             // Hoist row pointers once per dy (eliminates ~800k channel() calls per frame)
             const float* f63_r[32];
             for (int q = 0; q < f63.c; ++q) f63_r[q] = f63.channel(q).row(dy);
@@ -710,6 +717,8 @@ public:
                 const int idx = dy * dw + dx;
                 out_ch0[idx] = s0;
                 out_ch1[idx] = s1;
+            }
+                }
             }
         }
         return 0;
@@ -1788,33 +1797,38 @@ public:
         };
 
         const int nT = std::max(1, std::min(opt.num_threads, S));
-        #pragma omp parallel for num_threads(nT)
-        for (int t = 0; t < nT; ++t) {
-            const int y0 = (t * S) / nT;
-            const int y1 = ((t + 1) * S) / nT;
-            if (y0 >= y1) continue;
+        std::atomic<int> next_strip{0};
+        #pragma omp parallel num_threads(nT)
+        {
             const size_t row_elems = size_t(S) * size_t(H);
             std::vector<float> ring(3u * row_elems);
             std::vector<float> mid(4u * size_t(H));
             auto row_buf = [&](int y) -> float* { return ring.data() + size_t(y % 3) * row_elems; };
-            if (y0 > 0) {
-                gemm_row(in_ptr + size_t(y0 - 1) * S * C, nullptr, row_buf(y0 - 1), S, C, H, wup, bup);
-            }
-            gemm_row(in_ptr + size_t(y0) * S * C, nullptr, row_buf(y0), S, C, H, wup, bup);
-            for (int y = y0; y < y1; ++y) {
-                if (y + 1 < S) {
-                    gemm_row(in_ptr + size_t(y + 1) * S * C, nullptr, row_buf(y + 1), S, C, H, wup, bup);
+            while (true) {
+                const int s_idx = next_strip.fetch_add(1, std::memory_order_relaxed);
+                if (s_idx >= nT) break;
+                const int y0 = (s_idx * S) / nT;
+                const int y1 = ((s_idx + 1) * S) / nT;
+                if (y0 >= y1) continue;
+                if (y0 > 0) {
+                    gemm_row(in_ptr + size_t(y0 - 1) * S * C, nullptr, row_buf(y0 - 1), S, C, H, wup, bup);
                 }
-                const float* r_top = (y > 0) ? row_buf(y - 1) : nullptr;
-                const float* r_mid = row_buf(y);
-                const float* r_bot = (y + 1 < S) ? row_buf(y + 1) : nullptr;
-                for (int x = 0; x < S; x += 4) {
-                    const int np = std::min(4, S - x);
-                    for (int p = 0; p < np; ++p) {
-                        dw_gelu_pixel(r_top, r_mid, r_bot, x + p, mid.data() + size_t(p) * H);
+                gemm_row(in_ptr + size_t(y0) * S * C, nullptr, row_buf(y0), S, C, H, wup, bup);
+                for (int y = y0; y < y1; ++y) {
+                    if (y + 1 < S) {
+                        gemm_row(in_ptr + size_t(y + 1) * S * C, nullptr, row_buf(y + 1), S, C, H, wup, bup);
                     }
-                    const size_t off = (size_t(y) * size_t(S) + size_t(x)) * size_t(C);
-                    gemm_row(mid.data(), res_ptr + off, out_ptr + off, np, H, C, wdn, bdn);
+                    const float* r_top = (y > 0) ? row_buf(y - 1) : nullptr;
+                    const float* r_mid = row_buf(y);
+                    const float* r_bot = (y + 1 < S) ? row_buf(y + 1) : nullptr;
+                    for (int x = 0; x < S; x += 4) {
+                        const int np = std::min(4, S - x);
+                        for (int p = 0; p < np; ++p) {
+                            dw_gelu_pixel(r_top, r_mid, r_bot, x + p, mid.data() + size_t(p) * H);
+                        }
+                        const size_t off = (size_t(y) * size_t(S) + size_t(x)) * size_t(C);
+                        gemm_row(mid.data(), res_ptr + off, out_ptr + off, np, H, C, wdn, bdn);
+                    }
                 }
             }
         }

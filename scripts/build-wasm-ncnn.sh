@@ -85,7 +85,7 @@ build_variant() {
     if [ "${VARIANT}" = "mt" ]; then
         THREAD_FLAGS="-pthread -matomics -mbulk-memory"
         NCNN_THREAD_OPTS="-DNCNN_THREADS=ON -DNCNN_OPENMP=ON -DNCNN_SIMPLEOMP=ON"
-        LINK_THREAD_FLAGS="-pthread -sPTHREAD_POOL_SIZE=4"
+        LINK_THREAD_FLAGS="-pthread -sPTHREAD_POOL_SIZE=Module['pthreadPoolSize']||4"
         EXTRA_DEFINES="-DSWM_MULTITHREADED=1 -fopenmp"
     else
         NCNN_THREAD_OPTS="-DNCNN_THREADS=OFF -DNCNN_OPENMP=OFF -DNCNN_SIMPLEOMP=OFF"
