@@ -2,8 +2,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 namespace swimmable {
 namespace {
@@ -375,30 +379,89 @@ void resize_area_u8(const uint8_t* src, int src_w, int src_h, size_t src_stride,
         tabofs[dy_idx] = ytab_size;
 
         const int dst_row_elems = dst_w * cn;
-        std::vector<float> buf(static_cast<size_t>(dst_row_elems));
-        std::vector<float> sum(static_cast<size_t>(dst_row_elems));
+        const DecimateAlpha* xtab_ptr = xtab.data();
+        const DecimateAlpha* ytab_ptr = ytab.data();
+        const int* tabofs_ptr = tabofs.data();
 
-        for (int dy = 0; dy < dst_h; ++dy) {
-            std::fill(sum.begin(), sum.end(), 0.f);
-            for (int k = tabofs[dy]; k < tabofs[dy + 1]; ++k) {
-                const uint8_t* srow = src + size_t(ytab[k].si) * src_stride;
-                const float beta = ytab[k].alpha;
-                std::fill(buf.begin(), buf.end(), 0.f);
-                for (int xk = 0; xk < xtab_size; ++xk) {
-                    const int si = xtab[xk].si;
-                    const int di = xtab[xk].di;
-                    const float alpha = xtab[xk].alpha;
-                    for (int c = 0; c < cn; ++c) {
-                        buf[di + c] += float(srow[si + c]) * alpha;
+#ifdef SWM_MULTITHREADED
+        const int nT = std::min(4, dst_h);
+#else
+        const int nT = 1;
+#endif
+
+        #pragma omp parallel for num_threads(nT)
+        for (int t = 0; t < nT; ++t) {
+            const int dy_start = (t * dst_h) / nT;
+            const int dy_end = ((t + 1) * dst_h) / nT;
+            std::vector<float> buf(static_cast<size_t>(dst_row_elems));
+            std::vector<float> sum(static_cast<size_t>(dst_row_elems));
+            float* buf_p = buf.data();
+            float* sum_p = sum.data();
+
+            for (int dy = dy_start; dy < dy_end; ++dy) {
+                std::memset(sum_p, 0, size_t(dst_row_elems) * sizeof(float));
+                for (int k = tabofs_ptr[dy]; k < tabofs_ptr[dy + 1]; ++k) {
+                    const uint8_t* srow = src + size_t(ytab_ptr[k].si) * src_stride;
+                    const float beta = ytab_ptr[k].alpha;
+                    std::memset(buf_p, 0, size_t(dst_row_elems) * sizeof(float));
+                    if (cn == 4) {
+#ifdef __wasm_simd128__
+                        for (int xk = 0; xk < xtab_size; ++xk) {
+                            const int si = xtab_ptr[xk].si;
+                            const int di = xtab_ptr[xk].di;
+                            const v128_t valpha = wasm_f32x4_splat(xtab_ptr[xk].alpha);
+                            const v128_t px = wasm_f32x4_make(
+                                float(srow[si + 0]), float(srow[si + 1]),
+                                float(srow[si + 2]), float(srow[si + 3]));
+                            wasm_v128_store(buf_p + di, wasm_f32x4_add(wasm_v128_load(buf_p + di), wasm_f32x4_mul(px, valpha)));
+                        }
+#else
+                        for (int xk = 0; xk < xtab_size; ++xk) {
+                            const int si = xtab_ptr[xk].si;
+                            const int di = xtab_ptr[xk].di;
+                            const float alpha = xtab_ptr[xk].alpha;
+                            buf_p[di + 0] += float(srow[si + 0]) * alpha;
+                            buf_p[di + 1] += float(srow[si + 1]) * alpha;
+                            buf_p[di + 2] += float(srow[si + 2]) * alpha;
+                            buf_p[di + 3] += float(srow[si + 3]) * alpha;
+                        }
+#endif
+                    } else if (cn == 3) {
+                        for (int xk = 0; xk < xtab_size; ++xk) {
+                            const int si = xtab_ptr[xk].si;
+                            const int di = xtab_ptr[xk].di;
+                            const float alpha = xtab_ptr[xk].alpha;
+                            buf_p[di + 0] += float(srow[si + 0]) * alpha;
+                            buf_p[di + 1] += float(srow[si + 1]) * alpha;
+                            buf_p[di + 2] += float(srow[si + 2]) * alpha;
+                        }
+                    } else {
+                        for (int xk = 0; xk < xtab_size; ++xk) {
+                            const int si = xtab_ptr[xk].si;
+                            const int di = xtab_ptr[xk].di;
+                            const float alpha = xtab_ptr[xk].alpha;
+                            for (int c = 0; c < cn; ++c) {
+                                buf_p[di + c] += float(srow[si + c]) * alpha;
+                            }
+                        }
+                    }
+                    int i = 0;
+#ifdef __wasm_simd128__
+                    const v128_t vbeta = wasm_f32x4_splat(beta);
+                    for (; i + 3 < dst_row_elems; i += 4) {
+                        v128_t s = wasm_v128_load(sum_p + i);
+                        s = wasm_f32x4_add(s, wasm_f32x4_mul(wasm_v128_load(buf_p + i), vbeta));
+                        wasm_v128_store(sum_p + i, s);
+                    }
+#endif
+                    for (; i < dst_row_elems; ++i) {
+                        sum_p[i] += buf_p[i] * beta;
                     }
                 }
+                uint8_t* drow = dst + size_t(dy) * dst_stride;
                 for (int i = 0; i < dst_row_elems; ++i) {
-                    sum[i] += buf[i] * beta;
+                    drow[i] = saturate_u8(round_even_f(sum_p[i]));
                 }
-            }
-            uint8_t* drow = dst + size_t(dy) * dst_stride;
-            for (int i = 0; i < dst_row_elems; ++i) {
-                drow[i] = saturate_u8(round_even_f(sum[i]));
             }
         }
         return;

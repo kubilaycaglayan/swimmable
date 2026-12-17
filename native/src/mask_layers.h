@@ -1,6 +1,10 @@
 #pragma once
 #include <layer.h>
 #include <cmath>
+#include <cstring>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 // ONNX ArgMax(axis=1, keepdims=0, select_last_index=0), batch one.
 // ncnn represents class indices as FP32; the boundary converts them to uint8.
@@ -310,6 +314,21 @@ public:
                 const float fx0 = 1.f - fx1;
                 const float w00 = fy0 * fx0, w01 = fy0 * fx1, w10 = fy1 * fx0, w11 = fy1 * fx1;
                 if (ep == 4) {
+#ifdef __wasm_simd128__
+                    const v128_t vw00 = wasm_f32x4_splat(w00);
+                    const v128_t vw01 = wasm_f32x4_splat(w01);
+                    const v128_t vw10 = wasm_f32x4_splat(w10);
+                    const v128_t vw11 = wasm_f32x4_splat(w11);
+                    for (int q = 0; q < chs; ++q) {
+                        float* dst = acc + q * 4;
+                        v128_t v = wasm_v128_load(dst);
+                        v = wasm_f32x4_add(v, wasm_f32x4_mul(wasm_v128_load(r0s[q] + x0), vw00));
+                        v = wasm_f32x4_add(v, wasm_f32x4_mul(wasm_v128_load(r0s[q] + x1), vw01));
+                        v = wasm_f32x4_add(v, wasm_f32x4_mul(wasm_v128_load(r1s[q] + x0), vw10));
+                        v = wasm_f32x4_add(v, wasm_f32x4_mul(wasm_v128_load(r1s[q] + x1), vw11));
+                        wasm_v128_store(dst, v);
+                    }
+#else
                     for (int q = 0; q < chs; ++q) {
                         const float* p00 = r0s[q] + x0;
                         const float* p01 = r0s[q] + x1;
@@ -321,6 +340,7 @@ public:
                         dst[2] += p00[2] * w00 + p01[2] * w01 + p10[2] * w10 + p11[2] * w11;
                         dst[3] += p00[3] * w00 + p01[3] * w01 + p10[3] * w10 + p11[3] * w11;
                     }
+#endif
                 } else {
                     for (int q = 0; q < chs; ++q) {
                         acc[q] += r0s[q][x0] * w00 + r0s[q][x1] * w01 + r1s[q][x0] * w10 + r1s[q][x1] * w11;
@@ -328,9 +348,9 @@ public:
                 }
             };
 
-            float acc[256];
+            alignas(16) float acc[256];
             for (int dx = 0; dx < dw; ++dx) {
-                for (int m = 0; m < mid_c_; ++m) acc[m] = bf3[m];
+                std::memcpy(acc, bf3, size_t(mid_c_) * sizeof(float));
 
                 if (ep63 == 4) {
                     for (int q = 0; q < f63.c; ++q) {
@@ -340,15 +360,39 @@ public:
                         const float* w1 = wf3t + size_t(q * 4 + 1) * size_t(mid_c_);
                         const float* w2 = wf3t + size_t(q * 4 + 2) * size_t(mid_c_);
                         const float* w3 = wf3t + size_t(q * 4 + 3) * size_t(mid_c_);
+#ifdef __wasm_simd128__
+                        const v128_t vv0 = wasm_f32x4_splat(v0);
+                        const v128_t vv1 = wasm_f32x4_splat(v1);
+                        const v128_t vv2 = wasm_f32x4_splat(v2);
+                        const v128_t vv3 = wasm_f32x4_splat(v3);
+                        for (int m = 0; m < mid_c_; m += 4) {
+                            v128_t a = wasm_v128_load(acc + m);
+                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv0, wasm_v128_load(w0 + m)));
+                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv1, wasm_v128_load(w1 + m)));
+                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv2, wasm_v128_load(w2 + m)));
+                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv3, wasm_v128_load(w3 + m)));
+                            wasm_v128_store(acc + m, a);
+                        }
+#else
                         for (int m = 0; m < mid_c_; ++m) {
                             acc[m] += v0 * w0[m] + v1 * w1[m] + v2 * w2[m] + v3 * w3[m];
                         }
+#endif
                     }
                 } else {
                     for (int q = 0; q < f63.c; ++q) {
                         const float v = f63_r[q][dx];
                         const float* wq = wf3t + size_t(q) * size_t(mid_c_);
+#ifdef __wasm_simd128__
+                        const v128_t vv = wasm_f32x4_splat(v);
+                        for (int m = 0; m < mid_c_; m += 4) {
+                            v128_t a = wasm_v128_load(acc + m);
+                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv, wasm_v128_load(wq + m)));
+                            wasm_v128_store(acc + m, a);
+                        }
+#else
                         for (int m = 0; m < mid_c_; ++m) acc[m] += v * wq[m];
+#endif
                     }
                 }
 
@@ -357,11 +401,25 @@ public:
                 add_branch_row(acc, f0_r0, f0_r1, f0.c, ep0, fy0_0, fy0_1, tab0.x0[dx], tab0.x1[dx], tab0.ax[dx]);
 
                 float s0 = b44_0, s1 = b44_1;
+#ifdef __wasm_simd128__
+                const v128_t vzero = wasm_f32x4_splat(0.f);
+                v128_t vs0 = vzero, vs1 = vzero;
+                for (int m = 0; m < mid_c_; m += 4) {
+                    const v128_t a = wasm_f32x4_max(wasm_v128_load(acc + m), vzero);
+                    vs0 = wasm_f32x4_add(vs0, wasm_f32x4_mul(a, wasm_v128_load(w44_0 + m)));
+                    vs1 = wasm_f32x4_add(vs1, wasm_f32x4_mul(a, wasm_v128_load(w44_1 + m)));
+                }
+                s0 += wasm_f32x4_extract_lane(vs0, 0) + wasm_f32x4_extract_lane(vs0, 1) +
+                      wasm_f32x4_extract_lane(vs0, 2) + wasm_f32x4_extract_lane(vs0, 3);
+                s1 += wasm_f32x4_extract_lane(vs1, 0) + wasm_f32x4_extract_lane(vs1, 1) +
+                      wasm_f32x4_extract_lane(vs1, 2) + wasm_f32x4_extract_lane(vs1, 3);
+#else
                 for (int m = 0; m < mid_c_; ++m) {
                     const float a = acc[m] > 0.f ? acc[m] : 0.f;
                     s0 += a * w44_0[m];
                     s1 += a * w44_1[m];
                 }
+#endif
                 const int idx = dy * dw + dx;
                 out_ch0[idx] = s0;
                 out_ch1[idx] = s1;
@@ -423,16 +481,51 @@ public:
             if (y_start[t] > 0) {
                 const int hy = y_start[t] - 1;
                 top_halos[t].resize(row_stride);
-                for (int x = 0; x < S; ++x)
-                    std::memcpy(top_halos[t].data() + size_t(x) * C, blob.row(hy * S + x), size_t(C) * sizeof(float));
+                std::memcpy(top_halos[t].data(), blob.row(hy * S), size_t(row_stride) * sizeof(float));
             }
             if (y_end[t] < S) {
                 const int hy = y_end[t];
                 bot_halos[t].resize(row_stride);
-                for (int x = 0; x < S; ++x)
-                    std::memcpy(bot_halos[t].data() + size_t(x) * C, blob.row(hy * S + x), size_t(C) * sizeof(float));
+                std::memcpy(bot_halos[t].data(), blob.row(hy * S), size_t(row_stride) * sizeof(float));
             }
         }
+
+#ifdef __wasm_simd128__
+        auto gelu_f32x4 = [](v128_t x) -> v128_t {
+            // Exact FP32 GELU(x) = 0.5 * x * erfc(-x / sqrt(2)) via Abramowitz-Stegun 7.1.26 (max err 1.5e-7)
+            const v128_t c_zero = wasm_f32x4_splat(0.0f);
+            const v128_t c_half = wasm_f32x4_splat(0.5f);
+            const v128_t c_1 = wasm_f32x4_splat(1.0f);
+            const v128_t z = wasm_f32x4_mul(wasm_f32x4_abs(x), wasm_f32x4_splat(0.7071067811865475f));
+            const v128_t t = wasm_f32x4_div(c_1, wasm_f32x4_add(c_1, wasm_f32x4_mul(wasm_f32x4_splat(0.3275911f), z)));
+            v128_t poly = wasm_f32x4_splat(1.061405429f);
+            poly = wasm_f32x4_add(wasm_f32x4_mul(poly, t), wasm_f32x4_splat(-1.453152027f));
+            poly = wasm_f32x4_add(wasm_f32x4_mul(poly, t), wasm_f32x4_splat(1.421413741f));
+            poly = wasm_f32x4_add(wasm_f32x4_mul(poly, t), wasm_f32x4_splat(-0.284496736f));
+            poly = wasm_f32x4_add(wasm_f32x4_mul(poly, t), wasm_f32x4_splat(0.254829592f));
+            poly = wasm_f32x4_mul(poly, t);
+            // u = -z*z, clamped to [-88, 0]
+            const v128_t u = wasm_f32x4_max(wasm_f32x4_neg(wasm_f32x4_mul(z, z)), wasm_f32x4_splat(-88.0f));
+            const v128_t inv_ln2 = wasm_f32x4_splat(1.4426950408889634f);
+            const v128_t ln2_hi = wasm_f32x4_splat(0.693359375f);
+            const v128_t ln2_lo = wasm_f32x4_splat(-2.12194440e-4f);
+            const v128_t nf = wasm_f32x4_nearest(wasm_f32x4_mul(u, inv_ln2));
+            const v128_t r = wasm_f32x4_sub(wasm_f32x4_sub(u, wasm_f32x4_mul(nf, ln2_hi)), wasm_f32x4_mul(nf, ln2_lo));
+            v128_t ep = wasm_f32x4_splat(1.9875691500e-4f);
+            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(1.3981999507e-3f));
+            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(8.3334519073e-3f));
+            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(4.1665795894e-2f));
+            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(1.6666665459e-1f));
+            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(5.0000001201e-1f));
+            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, wasm_f32x4_mul(r, r)), wasm_f32x4_add(r, c_1));
+            const v128_t ni = wasm_i32x4_trunc_sat_f32x4(nf);
+            const v128_t pow2n = wasm_i32x4_shl(wasm_i32x4_add(ni, wasm_i32x4_splat(127)), 23);
+            const v128_t erfc_abs = wasm_f32x4_mul(poly, wasm_f32x4_mul(ep, pow2n));
+            const v128_t half_x_erfc = wasm_f32x4_mul(wasm_f32x4_mul(c_half, x), erfc_abs);
+            const v128_t pos_mask = wasm_f32x4_ge(x, c_zero);
+            return wasm_v128_bitselect(wasm_f32x4_sub(x, half_x_erfc), half_x_erfc, pos_mask);
+        };
+#endif
 
         #pragma omp parallel for num_threads(nT)
         for (int t = 0; t < nT; ++t) {
@@ -441,45 +534,52 @@ public:
             std::vector<float> curr_row(row_stride);
             std::vector<float> next_row(row_stride);
 
-            auto load_row = [&](int y, float* dst) {
-                for (int x = 0; x < S; ++x)
-                    std::memcpy(dst + size_t(x) * C, blob.row(y * S + x), size_t(C) * sizeof(float));
-            };
-
             if (ys > 0) std::memcpy(prev_row.data(), top_halos[t].data(), size_t(row_stride) * sizeof(float));
-            load_row(ys, curr_row.data());
+            std::memcpy(curr_row.data(), blob.row(ys * S), size_t(row_stride) * sizeof(float));
 
             for (int y = ys; y < ye; ++y) {
                 const bool has_top = (y > 0);
                 const bool has_bot = (y + 1 < S);
                 if (has_bot) {
                     if (y + 1 == ye) std::memcpy(next_row.data(), bot_halos[t].data(), size_t(row_stride) * sizeof(float));
-                    else load_row(y + 1, next_row.data());
+                    else std::memcpy(next_row.data(), blob.row((y + 1) * S), size_t(row_stride) * sizeof(float));
                 }
+
+                const float* r_top = has_top ? prev_row.data() : nullptr;
+                const float* r_mid = curr_row.data();
+                const float* r_bot = has_bot ? next_row.data() : nullptr;
 
                 for (int x = 0; x < S; ++x) {
                     float* out = blob.row(y * S + x);
-                    for (int c = 0; c < C; ++c) out[c] = bp[c];
-
-                    const float* rows[3] = {
-                        has_top ? prev_row.data() : nullptr,
-                        curr_row.data(),
-                        has_bot ? next_row.data() : nullptr,
-                    };
+                    const float* srcs[9];
+                    const float* wks[9];
+                    int ntaps = 0;
+                    const float* rlist[3] = {r_top, r_mid, r_bot};
                     for (int ky = 0; ky < 3; ++ky) {
-                        const float* r = rows[ky];
+                        const float* r = rlist[ky];
                         if (!r) continue;
                         for (int kx = 0; kx < 3; ++kx) {
                             const int ix = x + kx - 1;
                             if (ix < 0 || ix >= S) continue;
-                            const float* src = r + size_t(ix) * C;
-                            const float* wk = wt + size_t(ky * 3 + kx) * C;
-                            for (int c = 0; c < C; ++c) out[c] += src[c] * wk[c];
+                            srcs[ntaps] = r + size_t(ix) * C;
+                            wks[ntaps] = wt + size_t(ky * 3 + kx) * C;
+                            ++ntaps;
                         }
                     }
-                    // Exact GELU
-                    for (int c = 0; c < C; ++c) {
-                        const float v = out[c];
+
+                    int c = 0;
+#ifdef __wasm_simd128__
+                    for (; c + 3 < C; c += 4) {
+                        v128_t acc = wasm_v128_load(bp + c);
+                        for (int k = 0; k < ntaps; ++k) {
+                            acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(srcs[k] + c), wasm_v128_load(wks[k] + c)));
+                        }
+                        wasm_v128_store(out + c, gelu_f32x4(acc));
+                    }
+#endif
+                    for (; c < C; ++c) {
+                        float v = bp[c];
+                        for (int k = 0; k < ntaps; ++k) v += srcs[k][c] * wks[k][c];
                         out[c] = 0.5f * v * std::erfc(-0.70710678f * v);
                     }
                 }
