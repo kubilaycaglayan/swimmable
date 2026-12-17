@@ -160,7 +160,7 @@ build_variant() {
     fi
 
     echo "=== Linking ncnn-worker-${VARIANT}${SUFFIX}.{js,wasm} ==="
-    em++ -std=c++17 -O3 ${SIMD_FLAGS} ${APP_FP_CONTRACT} -fexceptions -fno-rtti ${THREAD_FLAGS} ${EXTRA_DEFINES} \
+    em++ -std=c++17 -O3 ${SIMD_FLAGS} ${APP_FP_CONTRACT} -fwasm-exceptions -fno-rtti ${THREAD_FLAGS} ${EXTRA_DEFINES} \
         -I/work/native/src \
         -I"${NCNN_INST}/include/ncnn" \
         -I"${JPEG_INST}/include" \
