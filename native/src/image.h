@@ -25,15 +25,23 @@ struct Image {
     std::vector<uint8_t> seg448;
     const uint8_t* external_data=nullptr;
     int external_stride=0;
+    const uint8_t* yuv_y=nullptr;
+    const uint8_t* yuv_cb=nullptr;
+    const uint8_t* yuv_cr=nullptr;
+    int yuv_sy=0,yuv_scb=0,yuv_scr=0;
     std::shared_ptr<void> external_owner;
+    bool is_yuv420() const { return yuv_y!=nullptr && yuv_cb!=nullptr && yuv_cr!=nullptr; }
     const uint8_t* data() const { return external_data ? external_data : pixels.data(); }
     int stride() const { return external_data ? external_stride : width*3; }
     bool valid() const {
         if(width<=0 || height<=0) return false;
+        if(is_yuv420()) return yuv_sy>=width && yuv_scb>=(width+1)/2 && yuv_scr>=(width+1)/2;
         if(external_data) return external_stride>=width*3;
         return pixels.size()==size_t(width)*height*3;
     }
 };
+void yuv420_row_to_rgb(const Image& image, int y, int x0, int count, uint8_t* dst_rgb);
+void yuv420_roi_to_rgb(const Image& image, int x0, int y0, int rw, int rh, uint8_t* dst_rgb);
 void write_mask_png(const uint8_t* pixels, int size, const std::string& path);
 void encode_jpeg_region(const Image& image, int x, int y, int width, int height, const std::string& path, bool subsample=true);
 void encode_jpeg(const Image& image, const std::string& path, bool subsample=false);

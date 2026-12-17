@@ -386,8 +386,16 @@ void encode_jpeg_region(const Image& image,int x,int y,int width,int height,cons
     jpeg_set_defaults(&encoder);jpeg_set_quality(&encoder,95,TRUE);
     if(!subsample) for(int c=0;c<3;++c) {encoder.comp_info[c].h_samp_factor=1;encoder.comp_info[c].v_samp_factor=1;}
     jpeg_start_compress(&encoder,TRUE);
+    std::vector<uint8_t> yuv_row_buf;
+    if(image.is_yuv420()) yuv_row_buf.resize(size_t(width)*3u);
     while(encoder.next_scanline<encoder.image_height) {
-        JSAMPROW row=const_cast<uint8_t*>(image.data()+size_t(encoder.next_scanline+y)*size_t(image.stride())+size_t(x)*3);
+        JSAMPROW row=nullptr;
+        if(image.is_yuv420()) {
+            yuv420_row_to_rgb(image,int(encoder.next_scanline)+y,x,width,yuv_row_buf.data());
+            row=yuv_row_buf.data();
+        } else {
+            row=const_cast<uint8_t*>(image.data()+size_t(encoder.next_scanline+y)*size_t(image.stride())+size_t(x)*3);
+        }
         jpeg_write_scanlines(&encoder,&row,1);
     }
     jpeg_finish_compress(&encoder);jpeg_destroy_compress(&encoder);

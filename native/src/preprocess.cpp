@@ -58,7 +58,13 @@ std::optional<PreparedCrop> prepare_crop(const Image& image,const uint8_t* mask2
     int ox=(224-w)/2,oy=(224-h)/2;
     PreparedCrop result{Image{224,224,PixelBuffer(224*224*3,0)},*selected,{x0,y0,x1,y1},{w,h,ox,oy}};
     cv::Mat target=view(result.canvas)(cv::Rect(ox,oy,w,h));
-    { SWIM_PROFILE("crop_lanczos_resize"); cv::resize(view(image)(cv::Rect(x0,y0,x1-x0,y1-y0)),target,{w,h},0,0,cv::INTER_LANCZOS4); }
+    if(image.is_yuv420()) {
+        cv::Mat roi_rgb(y1-y0,x1-x0,CV_8UC3);
+        { SWIM_PROFILE("crop_yuv_roi_to_rgb"); yuv420_roi_to_rgb(image,x0,y0,x1-x0,y1-y0,roi_rgb.ptr<uint8_t>()); }
+        { SWIM_PROFILE("crop_lanczos_resize"); cv::resize(roi_rgb,target,{w,h},0,0,cv::INTER_LANCZOS4); }
+    } else {
+        { SWIM_PROFILE("crop_lanczos_resize"); cv::resize(view(image)(cv::Rect(x0,y0,x1-x0,y1-y0)),target,{w,h},0,0,cv::INTER_LANCZOS4); }
+    }
     cv::Mat mask(224,224,CV_8U,const_cast<uint8_t*>(mask224)),resized;
     { SWIM_PROFILE("crop_mask_resize"); cv::resize(mask(cv::Rect(box[0],box[1],box[2]-box[0],box[3]-box[1])),resized,{w,h},0,0,cv::INTER_NEAREST_EXACT); }
     { SWIM_PROFILE("crop_mask_apply"); for(int y=0;y<h;++y) for(int x=0;x<w;++x) if(!resized.ptr<uint8_t>(y)[x])
