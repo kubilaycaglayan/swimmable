@@ -107,9 +107,10 @@ int main(int argc,char** argv) {
             std::string diagnostics;
             if(!request.at("diagnostics").is_null())diagnostics=path_value(request,"diagnostics");
             json response={{"version",1},{"type","response"},{"id",id}};
+            swimmable::Image deferred_source;
             if(std::getenv("SWIMMABLE_PROFILE_LATENCY")) std::fprintf(stderr,"latency request_begin\n");
             try {
-                auto prediction=swimmable::predict_photo(models,original,model_input,diagnostics);
+                auto prediction=swimmable::predict_photo(models,original,model_input,diagnostics,&deferred_source);
                 if(prediction) {
                     response["state"]="ok";
                     response["result"]={{"waviness",prediction->waviness},{"preprocessing_seconds",prediction->preprocessing_seconds},{"prediction_seconds",prediction->prediction_seconds}};
@@ -120,7 +121,7 @@ int main(int argc,char** argv) {
             }
             if(std::getenv("SWIMMABLE_PROFILE_LATENCY")) std::fprintf(stderr,"latency request_end\n");
             std::cout<<response.dump()<<std::endl;
-            { SWIM_PROFILE("server_malloc_trim"); allocator.clear(); malloc_trim(0); }
+            { SWIM_PROFILE("server_post_cleanup"); deferred_source=swimmable::Image{}; allocator.clear(); malloc_trim(0); }
         }
     } catch(const std::exception& error) {
         std::cerr<<"native server failed: "<<error.what()<<'\n';return 1;

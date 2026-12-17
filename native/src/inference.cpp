@@ -18,7 +18,7 @@ void trace_rss(const char* stage) {
             std::cerr<<"rss "<<stage<<' '<<line<<'\n';
 }
 }
-std::optional<Prediction> predict_photo(Models& models,const std::string& original,const std::string& model_input,const std::string& diagnostics) {
+std::optional<Prediction> predict_photo(Models& models,const std::string& original,const std::string& model_input,const std::string& diagnostics,Image* deferred_release) {
     SWIM_PROFILE("request_core");
     using Clock=std::chrono::steady_clock;
     auto start=Clock::now();
@@ -50,6 +50,8 @@ std::optional<Prediction> predict_photo(Models& models,const std::string& origin
             SWIM_PROFILE("source_diagnostic_jpeg");
             encode_jpeg_region(source,box[0],box[1],box[2]-box[0],box[3]-box[1],diagnostics+"/selected-source-region.jpg");
         });
+    } else if(deferred_release) {
+        *deferred_release=std::move(source);
     } else {
         { SWIM_PROFILE("release_source"); source=Image{}; }
         trace_rss("released_source");

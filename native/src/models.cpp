@@ -89,14 +89,17 @@ Models::Models(const std::string& directory, ncnn::Allocator* allocator) {
     options.blob_allocator = allocator;
     options.workspace_allocator = allocator;
     num_threads_ = options.num_threads;
-    auto load = [&](ncnn::Net& net, const char* stem) {
-        configure(net, options);
+    auto load = [&](ncnn::Net& net, const char* stem, const ModelOptions& opts) {
+        configure(net, opts);
         const std::string base = directory + "/" + stem;
         if (net.load_param((base + ".ncnn.param").c_str()) || net.load_model((base + ".ncnn.bin").c_str()))
             throw std::runtime_error("model_load_failed");
     };
-    load(segmenter_, "segformer_b0_step1_448");
-    load(regressor_, "regressor_fast_v2.2");
+    load(segmenter_, "segformer_b0_step1_448", options);
+    ModelOptions reg_options = options;
+    reg_options.use_bf16_storage = true;
+    reg_options.use_bf16_packed = true;
+    load(regressor_, "regressor_fast_v2.2", reg_options);
 }
 Models::Models(std::string seg_param, std::vector<uint8_t> seg_bin,
                std::string reg_param, std::vector<uint8_t> reg_bin,
