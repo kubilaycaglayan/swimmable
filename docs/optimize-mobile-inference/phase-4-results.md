@@ -37,10 +37,10 @@
   - Enabled `-fopenmp` for MT custom layers & preprocessing (`scripts/build-wasm-ncnn.sh`).
   - Barrier-free OpenMP + SIMD128 `resize_area_u8` (`native/src/resize_lean.cpp`) and precomputed `log_tab`/all-zero-black/int32 `crop_selector` (`native/src/crop_selector.cpp`).
   - Live JIT Wasm fast path (`native/wasm/wasm_api.cpp`): `448×448` zero-copy RGBA input, `flags&2` skip 224×224 Q95 JPEG RT, `flags&4` cached-mask reuse (`50 KB`).
-- **Frontend JIT Camera Pipeline & Native Decode:**
+- **Frontend JIT Camera Pipeline:**
   - Ping-pong `ArrayBuffer` transfer (`returnBuffer`) and `liveJit`/`reuseCachedMask` flags in `frontend/src/lib/ncnn-worker.ts`.
-  - Native browser `createImageBitmap` + `OffscreenCanvas` JPEG/HEIC decode → `predictRgba` with `predictJpeg` fallback in `frontend/src/lib/ncnn-inference.ts` (avoids `132.5 ms` Wasm software JPEG decode on mobile browsers).
-  - `startNcnnLiveJitLoop` in `frontend/src/lib/ncnn-inference.ts`: `requestVideoFrameCallback` + `OffscreenCanvas` (with graceful fallbacks), 1 frame in-flight, 16×16 RGB global + 4×4 local-patch motion-aware 1:2 keyframe/tracked cadence, `≤ 10 FPS` cap, zero per-frame uploads, auto-pause on `document.hidden`.
+  - JPEG file uploads remain on Wasm `predictJpeg` (`max Δ=0.003513`, `100% no_water`, `88.2 / 85.3 MiB`); Exp 4.8 (`createImageBitmap` + `OffscreenCanvas` JPEG decode) was benchmarked in 3-run Headless Chromium and **rejected & reverted** (+84–95 ms slower, +9.6 MiB Wasm RAM, `max Δ=0.0192`, `no-water` false positive).
+  - `startNcnnLiveJitLoop` in `frontend/src/lib/ncnn-inference.ts`: `requestVideoFrameCallback` + `OffscreenCanvas` (with graceful fallbacks), 1 frame in-flight, 16×16 RGB global (`>12`) + 4×4 local-patch (`>24`) motion-aware 1:2 keyframe/tracked cadence (3-run Chromium: `0/3 → 3/3` local-shift catch rate, +0.8–1.1 ms grab cost, `0 B` heap growth), `≤ 10 FPS` cap, zero per-frame uploads, auto-pause on `document.hidden`.
   - Auto-run live HUD with Pause/Resume, Stop Camera, and Capture & Predict in `frontend/src/routes/admin.tsx`.
 - **Verification:** `scripts/test-wasm-ncnn-parity.mjs` passed (ST & MT, `max Δ=0.003513`, `0 B` heap growth), `vitest` 5/5 files (18/18 tests), `tsc --noEmit` + `vite build` clean.
 
