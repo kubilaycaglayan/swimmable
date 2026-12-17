@@ -4,8 +4,9 @@
 #include <string>
 #include <vector>
 namespace swimmable {
+int default_num_threads();
 struct ModelOptions {
-    int num_threads = 4;
+    int num_threads = 0;
     ncnn::Allocator* blob_allocator = nullptr;
     ncnn::Allocator* workspace_allocator = nullptr;
     bool use_fp16_packed = true;

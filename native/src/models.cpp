@@ -3,10 +3,46 @@
 #include "latency_profile.h"
 #include <datareader.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <utility>
+#endif
 #include <stdexcept>
+#include <thread>
 namespace swimmable {
+int default_num_threads() {
+    if (const char* env = std::getenv("SWIMMABLE_THREADS")) {
+        char* end = nullptr;
+        long val = std::strtol(env, &end, 10);
+        if (end && end != env && val > 0) return int(std::min<long>(val, 64));
+    }
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    std::set<std::pair<int, int>> cores;
+    std::error_code ec;
+    const std::filesystem::path cpu_root("/sys/devices/system/cpu");
+    if (std::filesystem::exists(cpu_root, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(cpu_root, ec)) {
+            const auto name = entry.path().filename().string();
+            if (name.rfind("cpu", 0) != 0 || name.size() <= 3 || !std::isdigit(static_cast<unsigned char>(name[3])))
+                continue;
+            std::ifstream pkg_f(entry.path() / "topology/physical_package_id");
+            std::ifstream core_f(entry.path() / "topology/core_id");
+            int pkg = 0, core = 0;
+            if (pkg_f >> pkg && core_f >> core) cores.emplace(pkg, core);
+        }
+    }
+    if (!cores.empty()) return std::clamp(int(cores.size()), 1, 4);
+#endif
+    const unsigned hc = std::thread::hardware_concurrency();
+    if (hc <= 1) return 1;
+    return std::clamp(int(hc > 4 ? hc / 2 : hc), 1, 4);
+}
 namespace {
 class BufferDataReader final : public ncnn::DataReader {
 public:
@@ -27,7 +63,8 @@ private:
 };
 }  // namespace
 void Models::configure(ncnn::Net& net, const ModelOptions& options) {
-    net.opt.num_threads = std::max(1, options.num_threads);
+    const int threads = options.num_threads > 0 ? options.num_threads : default_num_threads();
+    net.opt.num_threads = std::max(1, threads);
     net.opt.blob_allocator = options.blob_allocator;
     net.opt.workspace_allocator = options.workspace_allocator;
     net.opt.use_vulkan_compute = false;
@@ -48,6 +85,7 @@ void Models::configure(ncnn::Net& net, const ModelOptions& options) {
 }
 Models::Models(const std::string& directory, ncnn::Allocator* allocator) {
     ModelOptions options;
+    options.num_threads = default_num_threads();
     options.blob_allocator = allocator;
     options.workspace_allocator = allocator;
     num_threads_ = options.num_threads;
@@ -63,7 +101,8 @@ Models::Models(const std::string& directory, ncnn::Allocator* allocator) {
 Models::Models(std::string seg_param, std::vector<uint8_t> seg_bin,
                std::string reg_param, std::vector<uint8_t> reg_bin,
                const ModelOptions& options)
-    : seg_bin_(std::move(seg_bin)), reg_bin_(std::move(reg_bin)), num_threads_(std::max(1, options.num_threads)) {
+    : seg_bin_(std::move(seg_bin)), reg_bin_(std::move(reg_bin)),
+      num_threads_(options.num_threads > 0 ? options.num_threads : default_num_threads()) {
     if (seg_param.empty() || seg_bin_.empty() || reg_param.empty() || reg_bin_.empty())
         throw std::invalid_argument("empty_model_buffer");
     auto load_mem = [&](ncnn::Net& net, const std::string& param, const std::vector<uint8_t>& bin) {
@@ -81,7 +120,7 @@ Models::Models(const char* seg_param, size_t seg_param_len,
                const char* reg_param, size_t reg_param_len,
                const uint8_t* reg_bin, size_t reg_bin_len,
                const ModelOptions& options)
-    : num_threads_(std::max(1, options.num_threads)) {
+    : num_threads_(options.num_threads > 0 ? options.num_threads : default_num_threads()) {
     if (!seg_param || seg_param_len == 0 || !seg_bin || seg_bin_len == 0 ||
         !reg_param || reg_param_len == 0 || !reg_bin || reg_bin_len == 0)
         throw std::invalid_argument("empty_model_buffer");
