@@ -48,48 +48,80 @@ std::optional<Crop> select_crop(const uint8_t* water, const uint8_t* black, int 
     auto wt = table(water, -1);
     std::vector<int32_t> bt;
     if (!black_all_zero) bt = table(black, -1);
-    auto lt = table(water, lower);
+    // 1D prefix sum of water pixels in rows [lower, b) replaces full 2D lt table:
+    // for every top <= lower, rect(lt, left, top, right, b) == lower_pixels identically.
+    int32_t lower_col[225] = {0};
+    for (int x = 0; x < width; ++x) {
+        int32_t col_sum = 0;
+        for (int y = lower; y < b; ++y) col_sum += water[y * width + x] != 0;
+        lower_col[x + 1] = lower_col[x] + col_sum;
+    }
     const int stride = width + 1;
     auto rect = [&](const std::vector<int32_t>& a, int left, int top, int right, int bottom) -> int32_t {
         return a[bottom * stride + right] - a[top * stride + right] - a[bottom * stride + left] + a[top * stride + left];
     };
     double log_tab[225];
+    double scale_tab[225];
     log_tab[0] = 0.0;
-    for (int k = 1; k <= 224; ++k) log_tab[k] = std::log(double(k));
+    scale_tab[0] = 0.0;
+    for (int k = 1; k <= 224; ++k) {
+        log_tab[k] = std::log(double(k));
+        scale_tab[k] = 224.0 / double(k);
+    }
 
     const int minarea = std::max(256, rnd(bw * bh * .10));
     constexpr double inv_224sq = 1.0 / (224.0 * 224.0);
     using Rank = std::tuple<int, int, int64_t, double, double, int, int, int>;
     std::optional<Rank> best;
     std::optional<Crop> selected;
+    int best_bucket = 1000000;
+    int64_t best_wp = -1;
+    const int32_t* wt_b_row = wt.data() + b * stride;
     for (size_t i = 0; i + 1 < boundaries.size(); ++i) for (size_t j = i + 1; j < boundaries.size(); ++j) {
-        int left = boundaries[i], right = boundaries[j], cw = right - left;
+        const int left = boundaries[i], right = boundaries[j], cw = right - left;
         if (cw < 8) continue;
-        const int32_t lower_pixels = rect(lt, left, lower, right, b);
+        const int32_t lower_pixels = lower_col[right] - lower_col[left];
         if (lower_pixels < minimum) continue;
-        const double inv_lower = 1.0 / double(lower_pixels);
+        const int min_ch_area = std::max(8, (minarea + cw - 1) / cw);
+        int top_lo = t;
+        int top_hi = std::min(lower, b - min_ch_area);
+        if (top_lo > top_hi) continue;
+        if (black_all_zero && best) {
+            const double ratio_min = std::max(0.0, 1.0 - (best_bucket + 0.5) * 0.005 - 1e-9);
+            const double r_lo = ratio_min - (0.5 / 224.0);
+            if (r_lo > 0.0) {
+                const int ch_min = std::max(min_ch_area, int(std::floor(r_lo * cw)) - 1);
+                const int ch_max = int(std::ceil(double(cw) / r_lo)) + 1;
+                top_hi = std::min(top_hi, b - ch_min);
+                top_lo = std::max(top_lo, b - ch_max);
+                if (top_lo > top_hi) continue;
+            }
+        }
         const double log_cw = log_tab[cw];
-        const double scale_w = 224.0 / double(cw);
-        for (int top = t; top <= lower; ++top) {
-            int ch = b - top, area = cw * ch;
-            if (ch < 8 || area < minarea) continue;
-            double retention = double(rect(lt, left, top, right, b)) * inv_lower;
-            if (retention + 1e-12 < .95) continue;
-            const int32_t wp = rect(wt, left, top, right, b);
-            const int32_t bp = black_all_zero ? 0 : rect(bt, left, top, right, b);
-            const double scale = std::min(scale_w, 224.0 / double(ch));
-            const int rw = std::max(1, rnd(cw * scale)), rh = std::max(1, rnd(ch * scale));
+        const double scale_w = scale_tab[cw];
+        const int32_t wt_b_diff = wt_b_row[right] - wt_b_row[left];
+        for (int top = top_lo; top <= top_hi; ++top) {
+            const int ch = b - top;
+            const int area = cw * ch;
+            const double scale = (cw >= ch) ? scale_w : scale_tab[ch];
+            const int rw = (cw >= ch) ? 224 : std::max(1, rnd(cw * scale));
+            const int rh = (cw >= ch) ? std::max(1, rnd(ch * scale)) : 224;
             const double occupied = double(rw * rh) * inv_224sq;
+            const int32_t bp = black_all_zero ? 0 : rect(bt, left, top, right, b);
             const double inv_area = 1.0 / double(area);
-            const double wr = (double(wp) * inv_area) * occupied;
-            const double br = 1.0 - (double(area - bp) * inv_area) * occupied;
-            const double shape = std::abs(log_cw - log_tab[ch]);
-            const int tier = retention >= .995 ? 3 : (retention >= .98 ? 2 : 1);
+            const double br = black_all_zero ? (1.0 - occupied) : (1.0 - (double(area - bp) * inv_area) * occupied);
             const int bucket = rnd(br / .005);
-            Rank rank{tier, -bucket, int64_t(wp), wr, -shape, -left, -top, -right};
+            if (best && bucket > best_bucket) continue;
+            const int32_t wp = wt_b_diff - (wt[top * stride + right] - wt[top * stride + left]);
+            if (best && bucket == best_bucket && int64_t(wp) < best_wp) continue;
+            const double wr = (double(wp) * inv_area) * occupied;
+            const double shape = std::abs(log_cw - log_tab[ch]);
+            Rank rank{3, -bucket, int64_t(wp), wr, -shape, -left, -top, -right};
             if (!best || rank > *best) {
                 best = rank;
-                selected = Crop{{left, top, right, b}, {wr, br, retention, double(wp), shape}};
+                best_bucket = bucket;
+                best_wp = int64_t(wp);
+                selected = Crop{{left, top, right, b}, {wr, br, 1.0, double(wp), shape}};
             }
         }
     }
