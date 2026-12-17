@@ -22,7 +22,7 @@
 | **P17a** | Wasm JPEG 64-bit `bit_buf` on `wasm32` | Wasm MT + ST | `Adopted` | MT decode `82.8 → 81.9 ms` (`-0.9 ms`, total `266.2 ms` / best `263.9 ms`); ST decode `113.3 → 113.1 ms` | `0 B` (`86.0/83.2 MiB`) | bit-exact (`max Δ=0.003337`) | `265756c` |
 | **P17b** | Fixture `RST0–RST7` marker audit | Wasm JPEG | `Audited (Skipped)` | 6/13 fixtures have `DRI=252` (iPhone originals), 7/13 have `DRI=None` (`hf-sea-wave-photos` + sample); parallel RST decode skipped | `0 B` | n/a | docs-only |
 | **P17c** | Isolated Rust `zune-jpeg` Wasm SIMD128 prototype | Wasm JPEG | `Rejected` | `zune-jpeg 0.4.21` pure decode `130.2 ms` avg vs our `libjpeg-turbo` `81.9 ms` MT / `113.1 ms` ST (**1.59× slower**) | `38.6 MiB` standalone | not integrated | scratch-only |
-| **P18** | `-fno-exceptions` + explicit `wasm-opt -O3` | Wasm MT + ST | `Pending` | — | — | — | — |
+| **P18** | `-fno-exceptions` + explicit `wasm-opt -O3` | Wasm MT + ST | `Rejected (No-op)` | Binaryen metrics: EH is only `0.08%` (`536 Try / 1.06M` ops, 0% in `libncnn.a`/`libjpeg.a`); `em++ -O3` already converges `wasm-opt -O3` (`+42 B`) | `0 B` | n/a | audit-only |
 | **P19a** | `simpleomp` dynamic work-stealing + `2T` iOS mode | Wasm / iOS PWA | `Pending` | — | — | — | — |
 | **P19b** | `VideoFrame.copyTo(reusableBuffer)` in Worker | iOS PWA / Live | `Pending` | — | — | — | — |
 | **P20a** | Opt-in host HW offload (VA-API HEIC / Vulkan) | Native Server (opt-in) | `Pending` | — | — | — | — |
