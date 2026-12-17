@@ -562,16 +562,10 @@ SWM_EXPORT int swm_predict_jpeg(const uint8_t* jpeg_bytes, int jpeg_len, int ret
     try {
         g_state.last_error.clear();
         const auto t0 = Clock::now();
-#ifdef SWM_MULTITHREADED
-        swimmable::Image img = swimmable::decode_jpeg_memory_exif(jpeg_bytes, static_cast<size_t>(jpeg_len));
-        const auto t1 = Clock::now();
-        return run_pipeline(std::move(img), nullptr, 0, 0, elapsed_ms(t0, t1), return_diagnostics != 0);
-#else
         swimmable::DecodedJpegWithResize decoded = swimmable::decode_jpeg_memory_exif_and_resize448(jpeg_bytes, static_cast<size_t>(jpeg_len));
         const auto t1 = Clock::now();
         return run_pipeline(std::move(decoded.image), nullptr, 0, 0, elapsed_ms(t0, t1),
                             return_diagnostics != 0, false, false, std::move(decoded.resized448));
-#endif
     } catch (const std::exception& e) {
         g_state.clear_allocators();
         g_state.last_error = e.what();

@@ -1,5 +1,6 @@
 #include "jpeg_lean.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <csetjmp>
 #include <cstdio>
@@ -7,6 +8,9 @@
 #include <cstring>
 #include <jpeglib.h>
 #include <stdexcept>
+#ifdef SWM_MULTITHREADED
+#include <simpleomp.h>
+#endif
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
 #endif
@@ -225,6 +229,120 @@ DecodedJpegWithResize decode_jpeg_impl(const uint8_t* bytes, size_t size, bool w
     }
 
     constexpr int tile_rows = 32;
+#ifdef SWM_MULTITHREADED
+    if (can_stream_resize && h > tile_rows && (orient == 1 || orient == 4 || orient >= 5)) {
+        const bool is_transposed = (orient >= 5);
+        const bool flip_y = (orient == 7 || orient == 8);
+        const bool reverse_x = (orient == 6 || orient == 7);
+        const ptrdiff_t src_step = reverse_x ? -ptrdiff_t(src_row_bytes) : ptrdiff_t(src_row_bytes);
+        std::vector<uint8_t> tiles[2];
+        if (is_transposed) {
+            const size_t tbytes = size_t(std::min(h, tile_rows)) * src_row_bytes;
+            tiles[0].resize(tbytes);
+            tiles[1].resize(tbytes);
+        }
+        std::atomic<int> slot_state[2];
+        slot_state[0].store(0, std::memory_order_relaxed);
+        slot_state[1].store(0, std::memory_order_relaxed);
+        int slot_first[2] = {0, 0};
+        int slot_count[2] = {0, 0};
+        std::atomic<bool> failed{false};
+
+        #pragma omp parallel num_threads(2)
+        {
+            const int tid = omp_get_thread_num();
+            if (tid == 0) {
+                if (setjmp(error.jump)) {
+                    failed.store(true, std::memory_order_release);
+                    slot_state[0].store(2, std::memory_order_release);
+                    slot_state[1].store(2, std::memory_order_release);
+                } else {
+                    JSAMPROW ptrs[tile_rows];
+                    int buf = 0;
+                    while (decoder.output_scanline < decoder.output_height) {
+                        while (slot_state[buf].load(std::memory_order_acquire) != 0) {}
+                        const int first = int(decoder.output_scanline);
+                        const int count = std::min(tile_rows, h - first);
+                        if (is_transposed) {
+                            for (int y = 0; y < count; ++y) ptrs[y] = tiles[buf].data() + size_t(y) * src_row_bytes;
+                        } else if (orient == 1) {
+                            for (int y = 0; y < count; ++y) ptrs[y] = result.pixels.data() + size_t(first + y) * dst_row_bytes;
+                        } else {
+                            for (int y = 0; y < count; ++y) ptrs[y] = result.pixels.data() + size_t(h - 1 - (first + y)) * dst_row_bytes;
+                        }
+                        int read = 0;
+                        while (read < count) read += int(jpeg_read_scanlines(&decoder, ptrs + read, JDIMENSION(count - read)));
+                        slot_first[buf] = first;
+                        slot_count[buf] = count;
+                        slot_state[buf].store(1, std::memory_order_release);
+                        buf ^= 1;
+                    }
+                    while (slot_state[buf].load(std::memory_order_acquire) != 0) {}
+                    slot_state[buf].store(2, std::memory_order_release);
+                }
+            } else {
+                int buf = 0;
+                for (;;) {
+                    int st = 0;
+                    while ((st = slot_state[buf].load(std::memory_order_acquire)) == 0) {}
+                    if (st == 2 || failed.load(std::memory_order_acquire)) break;
+                    const int first = slot_first[buf];
+                    const int count = slot_count[buf];
+                    if (is_transposed) {
+                        const uint8_t* tdata = tiles[buf].data();
+                        for (int y = 0; y < count; ++y) {
+                            const uint8_t* srow = tdata + size_t(y) * src_row_bytes;
+                            decimate_row_rgb(srow, spans.data(), 448, row_buf.data());
+                            const int ox = reverse_x ? (h - 1 - (first + y)) : (first + y);
+                            const RowTarget& rt = row_targets[size_t(ox)];
+                            for (int t = 0; t < rt.count; ++t) {
+                                const int dx = rt.d[t];
+                                const float beta = rt.w[t];
+                                float* col_dst = acc.data() + size_t(dx) * 3;
+                                const float* bp = row_buf.data();
+                                for (int dy = 0; dy < 448; ++dy, col_dst += 448 * 3, bp += 3) {
+                                    col_dst[0] += bp[0] * beta;
+                                    col_dst[1] += bp[1] * beta;
+                                    col_dst[2] += bp[2] * beta;
+                                }
+                            }
+                        }
+                        const int ox_start = reverse_x ? h - first - count : first;
+                        const int start_row = reverse_x ? count - 1 : 0;
+                        for (int x = 0; x < w; ++x) {
+                            const int oy = flip_y ? w - 1 - x : x;
+                            const uint8_t* src = tdata + size_t(start_row) * src_row_bytes + size_t(x) * 3;
+                            uint8_t* dst = result.pixels.data() + size_t(oy) * dst_row_bytes + size_t(ox_start) * 3;
+                            for (int i = 0; i < count; ++i) {
+                                dst[0] = src[0];
+                                dst[1] = src[1];
+                                dst[2] = src[2];
+                                dst += 3;
+                                src += src_step;
+                            }
+                        }
+                    } else {
+                        for (int y = 0; y < count; ++y) {
+                            const int oy = (orient == 4) ? (h - 1 - (first + y)) : (first + y);
+                            const uint8_t* srow = result.pixels.data() + size_t(oy) * dst_row_bytes;
+                            decimate_row_rgb(srow, spans.data(), 448, row_buf.data());
+                            const RowTarget& rt = row_targets[size_t(oy)];
+                            for (int t = 0; t < rt.count; ++t) {
+                                accum_row_scaled(acc.data() + size_t(rt.d[t]) * 448 * 3, row_buf.data(), 448 * 3, rt.w[t]);
+                            }
+                        }
+                    }
+                    slot_state[buf].store(0, std::memory_order_release);
+                    buf ^= 1;
+                }
+            }
+        }
+        if (failed.load(std::memory_order_acquire)) {
+            jpeg_destroy_decompress(&decoder);
+            throw std::runtime_error(error.message);
+        }
+    } else
+#endif
     if (orient >= 5) {
         std::vector<uint8_t> tile(size_t(std::min(h, tile_rows)) * src_row_bytes);
         JSAMPROW ptrs[tile_rows];
