@@ -202,7 +202,8 @@ struct EngineState {
 EngineState g_state;
 
 int run_pipeline(swimmable::Image source, const uint8_t* borrowed_rgba, int rgba_w, int rgba_h,
-                 double decode_ms, bool return_diagnostics, bool live_jit = false, bool reuse_cached_mask = false) {
+                 double decode_ms, bool return_diagnostics, bool live_jit = false, bool reuse_cached_mask = false,
+                 std::vector<uint8_t> pre_resized448 = {}) {
     if (!g_state.models) {
         g_state.last_error = "engine_not_initialized";
         return 1;
@@ -269,6 +270,10 @@ int run_pipeline(swimmable::Image source, const uint8_t* borrowed_rgba, int rgba
             }
             if (seg_input.empty()) throw std::bad_alloc();
             seg_input.substract_mean_normalize(kMean, kNorm);
+        } else if (!pre_resized448.empty()) {
+            seg_input = swimmable::segmentation_tensor_from_rgb448(pre_resized448.data());
+            pre_resized448.clear();
+            pre_resized448.shrink_to_fit();
         } else {
             seg_input = swimmable::segmentation_tensor_lean(source);
         }
@@ -557,9 +562,16 @@ SWM_EXPORT int swm_predict_jpeg(const uint8_t* jpeg_bytes, int jpeg_len, int ret
     try {
         g_state.last_error.clear();
         const auto t0 = Clock::now();
+#ifdef SWM_MULTITHREADED
         swimmable::Image img = swimmable::decode_jpeg_memory_exif(jpeg_bytes, static_cast<size_t>(jpeg_len));
         const auto t1 = Clock::now();
         return run_pipeline(std::move(img), nullptr, 0, 0, elapsed_ms(t0, t1), return_diagnostics != 0);
+#else
+        swimmable::DecodedJpegWithResize decoded = swimmable::decode_jpeg_memory_exif_and_resize448(jpeg_bytes, static_cast<size_t>(jpeg_len));
+        const auto t1 = Clock::now();
+        return run_pipeline(std::move(decoded.image), nullptr, 0, 0, elapsed_ms(t0, t1),
+                            return_diagnostics != 0, false, false, std::move(decoded.resized448));
+#endif
     } catch (const std::exception& e) {
         g_state.clear_allocators();
         g_state.last_error = e.what();

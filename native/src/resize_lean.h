@@ -28,6 +28,7 @@ struct PreparedCropLean {
 };
 
 ncnn::Mat segmentation_tensor_lean(const Image& image);
+ncnn::Mat segmentation_tensor_from_rgb448(const uint8_t* rgb448);
 ncnn::Mat regression_tensor_lean(const Image& image);
 std::vector<uint8_t> selector_mask_lean(const uint8_t* mask448);
 std::optional<PreparedCropLean> prepare_crop_lean(const Image& image, const uint8_t* mask224);

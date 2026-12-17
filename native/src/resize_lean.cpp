@@ -383,6 +383,40 @@ void resize_area_u8(const uint8_t* src, int src_w, int src_h, size_t src_stride,
         const DecimateAlpha* ytab_ptr = ytab.data();
         const int* tabofs_ptr = tabofs.data();
 
+        struct AreaSpan3 {
+            int s_left;
+            float w_left;
+            int s_start;
+            int s_end;
+            float w_mid;
+            int s_right;
+            float w_right;
+        };
+        std::vector<AreaSpan3> spans3;
+        if (cn == 3) {
+            spans3.resize(size_t(dst_w));
+            for (int dx = 0; dx < dst_w; ++dx) {
+                const double fsx1 = dx * scale_x;
+                const double fsx2 = fsx1 + scale_x;
+                const double cell_width = std::min(scale_x, src_w - fsx1);
+                int sx1 = ceil_d(fsx1);
+                int sx2 = floor_d(fsx2);
+                sx2 = std::min(sx2, src_w - 1);
+                sx1 = std::min(sx1, sx2);
+                AreaSpan3 sp{-1, 0.f, sx1, sx2, static_cast<float>(1.0 / cell_width), -1, 0.f};
+                if (sx1 - fsx1 > 1e-3) {
+                    sp.s_left = sx1 - 1;
+                    sp.w_left = static_cast<float>((sx1 - fsx1) / cell_width);
+                }
+                if (fsx2 - sx2 > 1e-3) {
+                    sp.s_right = sx2;
+                    sp.w_right = static_cast<float>(std::min(std::min(fsx2 - sx2, 1.0), cell_width) / cell_width);
+                }
+                spans3[size_t(dx)] = sp;
+            }
+        }
+        const AreaSpan3* spans3_ptr = spans3.data();
+
 #ifdef SWM_MULTITHREADED
         const int nT = std::min(4, dst_h);
 #else
@@ -403,8 +437,37 @@ void resize_area_u8(const uint8_t* src, int src_w, int src_h, size_t src_stride,
                 for (int k = tabofs_ptr[dy]; k < tabofs_ptr[dy + 1]; ++k) {
                     const uint8_t* srow = src + size_t(ytab_ptr[k].si) * src_stride;
                     const float beta = ytab_ptr[k].alpha;
-                    std::memset(buf_p, 0, size_t(dst_row_elems) * sizeof(float));
-                    if (cn == 4) {
+                    if (cn == 3) {
+                        for (int dx = 0; dx < dst_w; ++dx) {
+                            const AreaSpan3& sp = spans3_ptr[dx];
+                            int r = 0, g = 0, b = 0;
+                            const uint8_t* p = srow + size_t(sp.s_start) * 3;
+                            for (int sx = sp.s_start; sx < sp.s_end; ++sx, p += 3) {
+                                r += p[0];
+                                g += p[1];
+                                b += p[2];
+                            }
+                            float fr = float(r) * sp.w_mid;
+                            float fg = float(g) * sp.w_mid;
+                            float fb = float(b) * sp.w_mid;
+                            if (sp.s_left >= 0) {
+                                const uint8_t* pl = srow + size_t(sp.s_left) * 3;
+                                fr += float(pl[0]) * sp.w_left;
+                                fg += float(pl[1]) * sp.w_left;
+                                fb += float(pl[2]) * sp.w_left;
+                            }
+                            if (sp.s_right >= 0) {
+                                const uint8_t* pr = srow + size_t(sp.s_right) * 3;
+                                fr += float(pr[0]) * sp.w_right;
+                                fg += float(pr[1]) * sp.w_right;
+                                fb += float(pr[2]) * sp.w_right;
+                            }
+                            buf_p[dx * 3 + 0] = fr;
+                            buf_p[dx * 3 + 1] = fg;
+                            buf_p[dx * 3 + 2] = fb;
+                        }
+                    } else if (cn == 4) {
+                        std::memset(buf_p, 0, size_t(dst_row_elems) * sizeof(float));
 #ifdef __wasm_simd128__
                         for (int xk = 0; xk < xtab_size; ++xk) {
                             const int si = xtab_ptr[xk].si;
@@ -426,16 +489,8 @@ void resize_area_u8(const uint8_t* src, int src_w, int src_h, size_t src_stride,
                             buf_p[di + 3] += float(srow[si + 3]) * alpha;
                         }
 #endif
-                    } else if (cn == 3) {
-                        for (int xk = 0; xk < xtab_size; ++xk) {
-                            const int si = xtab_ptr[xk].si;
-                            const int di = xtab_ptr[xk].di;
-                            const float alpha = xtab_ptr[xk].alpha;
-                            buf_p[di + 0] += float(srow[si + 0]) * alpha;
-                            buf_p[di + 1] += float(srow[si + 1]) * alpha;
-                            buf_p[di + 2] += float(srow[si + 2]) * alpha;
-                        }
                     } else {
+                        std::memset(buf_p, 0, size_t(dst_row_elems) * sizeof(float));
                         for (int xk = 0; xk < xtab_size; ++xk) {
                             const int si = xtab_ptr[xk].si;
                             const int di = xtab_ptr[xk].di;
@@ -492,6 +547,11 @@ ncnn::Mat segmentation_tensor_lean(const Image& image) {
                                resized.data(), 448, 448, dst_stride, 3);
     }
     return normalize_rgb(resized.data(), 448, 448);
+}
+
+ncnn::Mat segmentation_tensor_from_rgb448(const uint8_t* rgb448) {
+    if (!rgb448) throw std::invalid_argument("invalid_rgb448");
+    return normalize_rgb(rgb448, 448, 448);
 }
 
 ncnn::Mat regression_tensor_lean(const Image& image) {
