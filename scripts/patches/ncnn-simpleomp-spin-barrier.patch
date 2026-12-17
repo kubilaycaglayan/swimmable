@@ -1,0 +1,217 @@
+diff --git a/src/simpleomp.cpp b/src/simpleomp.cpp
+index 413af16..e77bbf6 100644
+--- a/src/simpleomp.cpp
++++ b/src/simpleomp.cpp
+@@ -13,6 +13,9 @@
+ #include <string.h>
+ #include <stdint.h>
+ #include <stdarg.h>
++#ifdef __EMSCRIPTEN__
++#include <atomic>
++#endif
+ 
+ #if __clang__
+ extern "C" typedef void (*kmpc_micro)(int32_t* gtid, int32_t* tid, ...);
+@@ -83,7 +86,12 @@ public:
+     int thread_num;
+ 
+     // finish status
++#ifdef __EMSCRIPTEN__
++    std::atomic<int>* num_threads_to_wait;
++    std::atomic<int>* finish_waiting;
++#else
+     int* num_threads_to_wait;
++#endif
+     Mutex* finish_lock;
+     ConditionVariable* finish_condition;
+ };
+@@ -98,6 +106,10 @@ public:
+         size = 0;
+         front = 0;
+         back = 0;
++#ifdef __EMSCRIPTEN__
++        waiters = 0;
++        approx_size.store(0, std::memory_order_relaxed);
++#endif
+     }
+ 
+     ~KMPTaskQueue()
+@@ -129,10 +141,22 @@ public:
+         }
+ 
+         size += n;
+-
++#ifdef __EMSCRIPTEN__
++        approx_size.store(size, std::memory_order_release);
++        const bool need_wake = (waiters > 0);
++        if (need_wake)
++        {
++            if (n > 1)
++                condition.broadcast();
++            else
++                condition.signal();
++        }
++        lock.unlock();
++#else
+         lock.unlock();
+ 
+         condition.signal();
++#endif
+     }
+ 
+     void put(KMPTask* v)
+@@ -147,31 +171,63 @@ public:
+         if (back == max_size)
+             back = 0;
+         size++;
++#ifdef __EMSCRIPTEN__
++        approx_size.store(size, std::memory_order_release);
++        if (waiters > 0)
++            condition.signal();
++        lock.unlock();
++#else
+         lock.unlock();
+ 
+         condition.signal();
++#endif
+     }
+ 
+     void get(KMPTask*& v)
+     {
++#ifdef __EMSCRIPTEN__
++        // Hybrid spin-then-sleep: catch back-to-back OpenMP layers without Atomics.wait,
++        // then fall back to condition.wait so idle workers consume 0% CPU between frames.
++        for (int spin = 0; spin < 4000; ++spin)
++        {
++            if (approx_size.load(std::memory_order_acquire) > 0)
++                break;
++            std::atomic_signal_fence(std::memory_order_relaxed);
++        }
++#endif
+         lock.lock();
+         while (size == 0)
+         {
++#ifdef __EMSCRIPTEN__
++            waiters++;
++            condition.wait(lock);
++            waiters--;
++#else
+             condition.wait(lock);
++#endif
+         }
+         v = tasks[front];
+         front++;
+         if (front == max_size)
+             front = 0;
+         size--;
++#ifdef __EMSCRIPTEN__
++        approx_size.store(size, std::memory_order_release);
++        lock.unlock();
++#else
+         lock.unlock();
+ 
+         condition.signal();
++#endif
+     }
+ 
+ private:
+     Mutex lock;
+     ConditionVariable condition;
++#ifdef __EMSCRIPTEN__
++    int waiters;
++    std::atomic<int> approx_size;
++#endif
+ 
+     // ring buffer queue
+     int max_size;
+@@ -244,6 +300,9 @@ public:
+                 tasks[i].num_threads = kmp_max_threads;
+                 tasks[i].thread_num = i + 1;
+                 tasks[i].num_threads_to_wait = 0;
++#ifdef __EMSCRIPTEN__
++                tasks[i].finish_waiting = 0;
++#endif
+                 tasks[i].finish_lock = 0;
+                 tasks[i].finish_condition = 0;
+             }
+@@ -477,6 +536,17 @@ static void* kmp_threadfunc(void* args)
+ 
+         // update finished
+         {
++#ifdef __EMSCRIPTEN__
++            if (task->num_threads_to_wait->fetch_sub(1, std::memory_order_seq_cst) == 1)
++            {
++                if (task->finish_waiting->load(std::memory_order_seq_cst) != 0)
++                {
++                    task->finish_lock->lock();
++                    task->finish_condition->signal();
++                    task->finish_lock->unlock();
++                }
++            }
++#else
+             task->finish_lock->lock();
+             *task->num_threads_to_wait = *task->num_threads_to_wait - 1;
+             if (*task->num_threads_to_wait == 0)
+@@ -484,6 +554,7 @@ static void* kmp_threadfunc(void* args)
+                 task->finish_condition->signal();
+             }
+             task->finish_lock->unlock();
++#endif
+         }
+     }
+ 
+@@ -541,7 +612,12 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
+         return;
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    std::atomic<int> num_threads_to_wait(num_threads - 1);
++    std::atomic<int> finish_waiting(0);
++#else
+     int num_threads_to_wait = num_threads - 1;
++#endif
+     ncnn::Mutex finish_lock;
+     ncnn::ConditionVariable finish_condition;
+ 
+@@ -555,6 +631,9 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
+         tasks[i].num_threads = num_threads;
+         tasks[i].thread_num = i + 1;
+         tasks[i].num_threads_to_wait = &num_threads_to_wait;
++#ifdef __EMSCRIPTEN__
++        tasks[i].finish_waiting = &finish_waiting;
++#endif
+         tasks[i].finish_lock = &finish_lock;
+         tasks[i].finish_condition = &finish_condition;
+     }
+@@ -572,12 +651,31 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
+ 
+     // wait for finished
+     {
++#ifdef __EMSCRIPTEN__
++        int spin = 0;
++        while (num_threads_to_wait.load(std::memory_order_acquire) != 0 && spin < 4000)
++        {
++            ++spin;
++            std::atomic_signal_fence(std::memory_order_relaxed);
++        }
++        if (num_threads_to_wait.load(std::memory_order_acquire) != 0)
++        {
++            finish_lock.lock();
++            finish_waiting.store(1, std::memory_order_seq_cst);
++            if (num_threads_to_wait.load(std::memory_order_seq_cst) != 0)
++            {
++                finish_condition.wait(finish_lock);
++            }
++            finish_lock.unlock();
++        }
++#else
+         finish_lock.lock();
+         if (num_threads_to_wait != 0)
+         {
+             finish_condition.wait(finish_lock);
+         }
+         finish_lock.unlock();
++#endif
+     }
+ 
+     tls_num_threads.set(old_num_threads);
