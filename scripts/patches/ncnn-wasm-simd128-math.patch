@@ -1,0 +1,67 @@
+diff --git a/src/layer/x86/sse_mathfun.h b/src/layer/x86/sse_mathfun.h
+index 2e092ae..fa8eeed 100644
+--- a/src/layer/x86/sse_mathfun.h
++++ b/src/layer/x86/sse_mathfun.h
+@@ -226,14 +226,22 @@ static NCNN_FORCEINLINE v4sf exp_ps(const v4sf& _x)
+ #endif
+     v4sf one = *(v4sf*)_ps_1;
+ 
++#if defined(__wasm_relaxed_simd__)
++    x = (__m128)wasm_f32x4_relaxed_min((v128_t)x, *(v128_t*)_ps_exp_hi);
++    x = (__m128)wasm_f32x4_relaxed_max((v128_t)x, *(v128_t*)_ps_exp_lo);
++#else
+     x = _mm_min_ps(x, *(v4sf*)_ps_exp_hi);
+     x = _mm_max_ps(x, *(v4sf*)_ps_exp_lo);
++#endif
+ 
+     /* express exp(x) as exp(g + n*log(2)) */
+     fx = _mm_mul_ps(x, *(v4sf*)_ps_cephes_LOG2EF);
+     fx = _mm_add_ps(fx, *(v4sf*)_ps_0p5);
+ 
+     /* how to perform a floorf with SSE: just below */
++#if defined(__wasm_simd128__)
++    fx = (__m128)wasm_f32x4_floor((v128_t)fx);
++#else
+ #ifndef USE_SSE2
+     /* step 1 : cast to int */
+     tmp = _mm_movehl_ps(tmp, fx);
+@@ -249,6 +257,7 @@ static NCNN_FORCEINLINE v4sf exp_ps(const v4sf& _x)
+     v4sf mask = _mm_cmpgt_ps(tmp, fx);
+     mask = _mm_and_ps(mask, one);
+     fx = _mm_sub_ps(tmp, mask);
++#endif
+ 
+     // x = x - fx * exp_C1
+     x = _mm_comp_fnmadd_ps(fx, *(v4sf*)_ps_cephes_exp_C1, x);
+diff --git a/src/layer/x86/x86_usability.h b/src/layer/x86/x86_usability.h
+index f487133..b5ba38b 100644
+--- a/src/layer/x86/x86_usability.h
++++ b/src/layer/x86/x86_usability.h
+@@ -440,6 +440,9 @@ static NCNN_FORCEINLINE __m128 _mm_comp_bcstnebf16_ps(const unsigned short* ptr)
+ #endif
+ }
+ 
++#if defined(__wasm_simd128__)
++#include <wasm_simd128.h>
++#endif
+ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v)
+ {
+ #if __AVX512BF16__
+@@ -452,6 +455,8 @@ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v)
+ #if __SSE4_1__
+     _a = _mm_srli_epi32(_a, 16);
+     __m128i _v = _mm_packus_epi32(_a, _mm_setzero_si128());
++#elif defined(__wasm_simd128__)
++    __m128i _v = (__m128i)wasm_i16x8_shuffle((v128_t)_a, wasm_i32x4_const_splat(0), 1, 3, 5, 7, 8, 9, 10, 11);
+ #else
+     _a = _mm_shufflelo_epi16(_a, _MM_SHUFFLE(2, 0, 3, 1));
+     _a = _mm_shufflehi_epi16(_a, _MM_SHUFFLE(2, 0, 3, 1));
+@@ -480,6 +485,8 @@ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v0, const __m128&
+     _a = _mm_srli_epi32(_a, 16);
+     _b = _mm_srli_epi32(_b, 16);
+     __m128i _v = _mm_packus_epi32(_a, _b);
++#elif defined(__wasm_simd128__)
++    __m128i _v = (__m128i)wasm_i16x8_shuffle((v128_t)_a, (v128_t)_b, 1, 3, 5, 7, 9, 11, 13, 15);
+ #else
+     _a = _mm_shufflelo_epi16(_a, _MM_SHUFFLE(2, 0, 3, 1));
+     _b = _mm_shufflelo_epi16(_b, _MM_SHUFFLE(2, 0, 3, 1));
