@@ -1,0 +1,76 @@
+# Phase 4 Round 3 Plan — Post-P11..P19 Latency Reduction (Isolated A/B, Zero-RAM-Regression)
+
+**Goal:** Execute and measure every Round 3 latency optimization (`P21`–`P29`) from [2026-12-17-latency-research-round3-report.md](2026-12-17-latency-research-round3-report.md) **one track at a time in isolation** on both the **Wasm / iOS Safari PWA** (`MT 4T` + `ST 1T`, `rsimd` + standard `simd128`) and the **Native CPU Server** (`swimmable-server`, `i7-8750H`, 4T, `MALLOC_ARENA_MAX=1`), preserving **zero RAM regression** and **strict prediction parity**.
+
+---
+
+## 0. Live Track Status Ledger (Adopted / Rejected)
+
+| Track | Description | Target | Status | Measured Latency Delta | RAM / Heap Delta | Parity | Commit |
+| :---: | --- | --- | :---: | --- | --- | --- | --- |
+| **Base** | Fresh Round 3 locked baseline (`da1e81d`) | Wasm + Server | `In Progress` | _measuring 3-run baseline_ | _measuring_ | _measuring_ | `da1e81d` |
+| **P23** | `mask_layers.h` Relaxed-SIMD FMA + unrolled 9-tap `ConvDW3x3GELU_HWC` + `FusedTiledDecodeHead` vertical pre-interp | Wasm MT/ST + Server | `Pending` | — | — | — | — |
+| **P24** | Estrin `exp_ps` + `wasm_f32x4_nearest` + `relaxed_trunc` + div-reduced `swish_sse`/`swish_avx` (`rcp+NR`) | Wasm MT/ST + Server | `Pending` | — | — | — | — |
+| **P21** | Direct L1-tiled `MultiHeadAttention` (`B=32`, no `SDPA_x86` bloat) + fix 5-head/4T imbalance (`attention_81..82`) | Wasm MT/ST + Server | `Pending` | — | — | — | — |
+| **P22** | Server zero-copy YUV420 `heif_image` + fused 6T AVX2 YUV420→`448×448` `AreaSpan` + ROI-only YUV→RGB + remove mid-req `heif_malloc_trim` | CPU Server (HEIC) | `Pending` | — | — | — | — |
+| **P26** | Server post-response `release_source` + `Regressor-v2.2` BF16 + `-mavx2` on `swimmable_image`/`preprocess`/`crop` | CPU Server (All) | `Pending` | — | — | — | — |
+| **P25** | Parallel `DRI`/`RST0–RST7` multi-threaded JPEG decode (auto-fallback when `DRI=0`) | Server + Wasm MT (iPhone JPEG) | `Pending` | — | — | — | — |
+| **P28** | Wasm ST `-mbulk-memory -mnontrapping-fptoint -msign-ext` + `gemm_fp32.h` 4×12 microkernel A/B | Wasm ST + MT | `Pending` | — | — | — | — |
+| **P27** | Parity-gated HEIC `240×320` thumbnail + partial `heif_image_handle_decode_image_tile` (exploratory) | CPU Server (HEIC) | `Pending` | — | — | — | — |
+| **P29** | iOS PWA prep: Live JIT aspect-ratio fix + `createImageBitmap(resizeWidth)` A/B + ARM64 32-NEON note | iOS Safari PWA | `Pending` | — | — | — | — |
+
+---
+
+## 1. Locked Starting Baseline (`da1e81d`)
+
+_Populated in Step 1 from 3 independent fresh-process runs on `da1e81d`._
+
+| Target & Workload | Locked Wall (3-run avg) | Key Stage Breakdown | RAM / Heap Ceiling | Parity Reference |
+| --- | ---: | --- | ---: | --- |
+| **Native Server — 12MP JPEG (`IMG_8033.jpg`, 4T)** | _TBD_ | _TBD_ | `≤ 200 MiB` RSS | Native reference (`|ΔScore| ≤ 0.01`, `100% no_water`) |
+| **Native Server — 12MP HEIC (`IMG_7792.HEIC`, 4T)** | _TBD_ | _TBD_ | `≤ 200 MiB` RSS | Native reference (`|ΔScore| ≤ 0.01`, `100% no_water`) |
+| **Wasm MT 4T (`rsimd`) — 12MP JPEG (13 imgs)** | _TBD_ | _TBD_ | `≤ 86.0 MiB` Wasm heap | `scripts/test-wasm-ncnn-parity.mjs` |
+| **Wasm ST 1T (`rsimd`) — 12MP JPEG (13 imgs)** | _TBD_ | _TBD_ | `≤ 83.2 MiB` Wasm heap | `scripts/test-wasm-ncnn-parity.mjs` |
+| **Wasm MT 4T (`rsimd`) — Live JIT 12f** | _TBD_ | _TBD_ | `≤ 51.1 MiB` Wasm heap (`≤ 180 MiB` iOS WebContent) | `|ΔScore| ≤ 0.02–0.03`, `100% no_water` |
+
+---
+
+## 2. Quality Gates, Isolation Protocol & Anti-Cheat Rules
+
+Every track **must** be implemented and measured **in isolation** against the immediately preceding adopted commit, and pass **all** gates before adoption:
+
+| Gate | Requirement |
+| --- | --- |
+| **Isolation First** | Measure each track's standalone delta (`before` vs `after`) on a clean tree. Never bundle two tracks into one measurement or commit. |
+| **Photo Parity (Strict)** | `|score_new - score_ref| ≤ 0.01` across all 13 JPEGs + 6 HEICs (`IMG_7792.HEIC` full + fixtures), and `100%` `no_water` agreement (`scripts/test-wasm-ncnn-parity.mjs`, `scripts/native-cli-parity.py`, `scripts/native-model-parity.py`). |
+| **Live JIT Parity** | `|ΔScore| ≤ 0.02–0.03` vs full reference and `100%` `no_water` agreement. |
+| **RAM Ceiling (Zero Regression)** | `≤ 86.0 / 83.2 MiB` Wasm JPEG (MT/ST), `≤ 51.1 / 48.4 MiB` Live JIT, `≤ 180 MiB` iOS WebContent, `≤ 200 MiB` native server Peak RSS, and **`0 B` heap growth** across iterations 1 → 10. |
+| **Measurement Protocol** | **3 independent fresh-process runs** (Node MT+ST via `scripts/test-wasm-ncnn-parity.mjs`, native server via `SWIMMABLE_PROFILE_LATENCY=1` + `scripts/native-server-benchmark.py` + `scripts/measure-server-resources.py`, Headless Chromium for browser tracks). Log every adopted **and** rejected experiment in [phase-4-experiment-log.md](phase-4-experiment-log.md). |
+| **Build & Functional Integrity** | Keep `index.tsx` untouched, `/admin` upload & live flows intact, non-admin zero-download isolation intact, `vitest` + `tsc --noEmit` + `vite build` green, and update SHA-256 checksums when `.wasm`/`.js`/model artifacts change. |
+| **Git Discipline** | One focused commit per adopted track (plus linear `frontend/` submodule commit when Wasm bundles or TS change). If a track fails any gate, revert code changes and commit only the experiment log entry. |
+
+---
+
+## 3. Step-by-Step Experiment Ladder (Report Priority Order)
+
+| Order | Track | Scope & Files | Isolated Procedure | Verification & Adoption Gate | Est. Gain / RAM |
+| :---: | :---: | --- | --- | --- | --- |
+| **1** | **P23** | **`mask_layers.h` Relaxed-SIMD FMA + unrolled 9-tap `ConvDW3x3GELU_HWC` + `FusedTiledDecodeHead` vertical pre-interp** · `native/src/mask_layers.h` | Add `swm_fmadd_f32x4` helper (`wasm_f32x4_relaxed_madd` on `rsimd`), split `ConvDW3x3GELU_HWC` interior (`1..S-2`) into unrolled 9-tap loop with Estrin polynomial + 2× unroll + AVX2 `rcp+NR` / Wasm `relaxed_trunc`, and vertically pre-interpolate `f0`/`f1` rows once per `dy` in `FusedTiledDecodeHead`. | 3-run Node MT+ST (`rsimd` + `simd128`) + 3-run Native Server (`IMG_8033.jpg` & `IMG_7792.HEIC`) + parity + RAM. | **−8 to −18 ms** MT · **−15 to −30 ms** ST · **−3 to −6 ms** Server · `0 B` |
+| **2** | **P24** | **Estrin `exp_ps` + `wasm_f32x4_nearest` + `relaxed_trunc` + div-reduced `swish_sse`/`swish_avx`** · `scripts/patches/ncnn-wasm-simd128-math.patch`, `scripts/patches/ncnn-estrin-exp-swish.patch` | Patch `sse_mathfun.h` (`exp_ps` Estrin + `wasm_f32x4_nearest` + `wasm_i32x4_relaxed_trunc_f32x4`) and `x86_activation.h` (`swish_sse` `x / (1 + exp(-x))`, `swish_avx` `_mm256_rcp_ps` + 1 NR step). Rebuild Wasm + Native `ncnn`. | 3-run Node MT+ST (`rsimd` + `simd128`) + 3-run Native Server + parity + RAM. | **−4 to −10 ms** MT · **−8 to −16 ms** ST · **−1.5 to −3 ms** Server · `0 B` |
+| **3** | **P21** | **Direct L1-tiled `MultiHeadAttention` (`B=32`) + fix 5-head/4T imbalance** · `scripts/patches/ncnn-mha-l1-tiled.patch` | Patch `multiheadattention_x86.cpp` with direct zero-transpose L1-tiled `(head, q_tile)` (`B=32`, stack `scores[32*196]`, SIMD FMA `Q@K^T → Softmax → @V`) when `!kv_cache && !attn_mask && dst_seqlen <= 256 && src_seqlen >= 512 && embed_dim_per_head == 32`. Rebuild Wasm + Native `ncnn`. | 3-run Node MT+ST (`rsimd` + `simd128`) + 3-run Native Server + parity + RAM drop check. | **−12 to −25 ms** MT · **−25 to −45 ms** ST · **−4 to −9 ms** Server · **−6 to −10 MiB** |
+| **4** | **P22** | **Server zero-copy YUV420 `heif_image` + fused 6T AVX2 YUV420→`448×448` `AreaSpan` + ROI-only YUV→RGB + remove mid-req `heif_malloc_trim`** · `native/src/heif.cpp`, `native/src/image.h`, `native/src/preprocess.cpp`, `native/src/crop.cpp`, `native/CMakeLists.txt` | Hold zero-copy planar YUV420 `std::shared_ptr<heif_image>` in `Image`, fuse 6T AVX2 YUV420→`448×448` `AreaSpan` directly into `seg448`, convert only the crop ROI to RGB24 in `prepare_crop`, remove mid-request `heif_malloc_trim`, and add `-mavx2 -mfma` to `swimmable_image`. | 3-run Native Server HEIC (`IMG_7792.HEIC`) + 6-HEIC parity (`|ΔScore| ≤ 0.01`) + Peak RSS check (`≤ 200 MiB`). | **−24 to −35 ms** Server HEIC · **−18 to −36 MiB** RSS |
+| **5** | **P26** | **Server post-response `release_source` + `Regressor-v2.2` BF16 + `-mavx2` on image/preprocess/crop** · `native/src/inference.cpp`, `native/src/server.cpp`, `native/src/models.cpp`, `native/CMakeLists.txt` | Defer `release_source` post-response in `server.cpp`, enable `use_bf16_storage/packed` on `regressor_` only, and enable `-mavx2 -mfma` on `swimmable_image`/`swimmable_preprocess`/`swimmable_crop`. | 3-run Native Server JPEG & HEIC + 13-JPEG & 6-HEIC parity (`|ΔScore| ≤ 0.01`) + Peak RSS check. | **−3 to −6 ms** Server JPEG & HEIC · `0 B` (or lower) |
+| **6** | **P25** | **Parallel `DRI`/`RST0–RST7` multi-threaded JPEG decode** · `native/src/image.cpp`, `native/src/jpeg_lean.cpp` | Scan entropy stream for `0xFFD0..0xFFD7` when `restart_interval > 0`; partition MCU rows across `T` bands (`6T` Server, `4T` Wasm MT) with lightweight per-band `jpeg_decompress_struct` + per-band `AreaSpan` `seg448`; auto-fallback when `DRI == 0`. | 3-run Native Server JPEG (`IMG_8033.jpg`) + 3-run Node MT+ST + full 13-JPEG parity + RAM check. | **−30 to −35 ms** Server · **−35 to −50 ms** Wasm MT (iPhone JPEGs) · `+0.1 MiB` |
+| **7** | **P28** | **Wasm ST explicit ISA flags + `gemm_fp32.h` 4×12 microkernel A/B** · `scripts/build-wasm-ncnn.sh`, `scripts/patches/ncnn-wasm-wide-microkernels.patch` | Add `-mbulk-memory -mnontrapping-fptoint -msign-ext` to ST Wasm build; A/B test unlocking `jj += 12` (4×12) in `gemm_fp32.h` on `__wasm_simd128__`. | 3-run Node MT+ST (`rsimd` + `simd128`) + parity + RAM check. | **−3 to −10 ms** Wasm ST/MT · `0 B` |
+| **8** | **P27** | **Parity-gated HEIC `240×320` thumbnail + partial grid-tile decode** · `.private/experiments/p27-heic-thumb/` → `native/src/heif.cpp` (only if gate passes) | First test `240×320` thumbnail `SegFormer-B0` parity across all 6 HEIC fixtures (`|ΔScore| ≤ 0.01`, `100% no_water`). Only implement partial `heif_image_handle_decode_image_tile` in production if parity passes; otherwise reject cleanly and update `model-pipeline-redesign-brief.md`. | 6-HEIC strict parity gate (`|ΔScore| ≤ 0.01`), then 3-run Native Server HEIC + Peak RSS. | **−65 to −80 ms** & **−60 to −80 MiB** (if parity passes) |
+| **9** | **P29** | **iOS PWA prep: Live JIT aspect-ratio fix + `createImageBitmap(resizeWidth)` A/B** · `frontend/src/lib/ncnn-inference.ts`, `frontend/src/lib/ncnn-worker.ts` | Fix `448×448` aspect-ratio stretch in Live JIT (test short-edge / aspect-preserving resize), benchmark `createImageBitmap(video, { resizeWidth: 448 })` vs P19b `VideoFrame.copyTo()`, and record ARM64 32-NEON note. | Headless Chromium Live JIT benchmark + `|ΔScore| ≤ 0.02` & zero false `no_water` + `vitest` + `tsc --noEmit` + `vite build`. | Prediction health + zero-stretch Live JIT · `0 B` |
+
+---
+
+## 4. Locked Round 3 Decisions
+
+| # | Decision | Choice |
+| :---: | --- | --- |
+| **A1** | **Track Scope** | All Round 3 tracks (`P21`–`P29`), including parity-gated `P27` and iOS PWA `P29`, each tested **in isolation**. |
+| **A2** | **Execution Order** | Report priority order: `P23 → P24 → P21 → P22 → P26 → P25 → P28 → P27 → P29`. |
+| **A3** | **Acceptance Gates & Docs** | Exact Round 2 gates (`|ΔScore| ≤ 0.01` photo, `≤ 0.02–0.03` Live JIT, `100% no_water`, `0 B` RAM regression, 3-run isolated A/B, per-track commit/revert) tracked in this plan doc + `phase-4-experiment-log.md`. |
