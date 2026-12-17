@@ -9,7 +9,7 @@
 | Track | Description | Target | Status | Measured Latency Delta | RAM / Heap Delta | Parity | Commit |
 | :---: | --- | --- | :---: | --- | --- | --- | --- |
 | **Base** | Fresh Round 4 locked baseline (`74785a7`) | Wasm + Server | `Locked` | Wasm MT `214.0 ms` (med `226.8 ms`) / ST `394.2 ms` / LiveJIT `66.3 ms` (15.08 FPS); Server non-DRI JPEG `119.7 ms` (med `114.0 ms`) / DRI JPEG `91.1 ms` / HEIC `189.1 ms` (med `188.3 ms`) | Wasm `83.7 / 80.9 MiB` (JIT `48.0 MiB`); Server `113.0 / 113.4 / 178.6 MiB` | `max Δ=0.003451`, `noWaterOk` | `74785a7` |
-| **P30** | Server HEIC `ignore_transformations=1` + on-the-fly `irot` mapping + AVX2 `crop_yuv_roi_to_rgb` + deferred `heif_release_decoder` | CPU Server (HEIC) | `Pending` | — | — | — | — |
+| **P30** | Server HEIC `ignore_transformations=1` + on-the-fly `irot` mapping + AVX2 `crop_yuv_roi_to_rgb` + deferred `heif_release_decoder` | CPU Server (HEIC) | `Adopted` | Server HEIC `189.1 → 136.2 ms` avg (`188.3 → 132.9 ms` med, **−52.9 to −55.5 ms / −28%**, `heif_decode_pixels 91.3→41.7 ms`) | **`−15.1 MiB` RSS** (`178.6 → 163.5 MiB`) | `7-HEIC max Δ=0.003159` (`IMG_7792 Δ=0.000727`) | pending |
 | **P32** | Fix `ncnn` Wasm `get_cpu_level2_cachesize()` (`64 KB → 256 KB` / `512 KB` A/B) | Wasm MT/ST (All) | `Pending` | — | — | — | — |
 | **P36** | `crop_selector.cpp` redundant `lt` removal + precompute + early pruning | Wasm + Server | `Pending` | — | — | — | — |
 | **P33** | L1-packed contiguous `Q_tile` (`2 KB`) + wider blocking in P21 `MultiHeadAttention_x86` | Wasm + Server (Seg) | `Pending` | — | — | — | — |

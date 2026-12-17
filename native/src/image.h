@@ -29,13 +29,17 @@ struct Image {
     const uint8_t* yuv_cb=nullptr;
     const uint8_t* yuv_cr=nullptr;
     int yuv_sy=0,yuv_scb=0,yuv_scr=0;
+    int yuv_raw_w=0,yuv_raw_h=0,yuv_rot_ccw=0;
     std::shared_ptr<void> external_owner;
     bool is_yuv420() const { return yuv_y!=nullptr && yuv_cb!=nullptr && yuv_cr!=nullptr; }
     const uint8_t* data() const { return external_data ? external_data : pixels.data(); }
     int stride() const { return external_data ? external_stride : width*3; }
     bool valid() const {
         if(width<=0 || height<=0) return false;
-        if(is_yuv420()) return yuv_sy>=width && yuv_scb>=(width+1)/2 && yuv_scr>=(width+1)/2;
+        if(is_yuv420()) {
+            const int rw = yuv_raw_w > 0 ? yuv_raw_w : width;
+            return yuv_sy>=rw && yuv_scb>=(rw+1)/2 && yuv_scr>=(rw+1)/2;
+        }
         if(external_data) return external_stride>=width*3;
         return pixels.size()==size_t(width)*height*3;
     }
