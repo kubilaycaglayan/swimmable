@@ -1,0 +1,103 @@
+diff --git a/src/layer/x86/multiheadattention_x86.cpp b/src/layer/x86/multiheadattention_x86.cpp
+index 031ac8e..cc1531e 100644
+--- a/src/layer/x86/multiheadattention_x86.cpp
++++ b/src/layer/x86/multiheadattention_x86.cpp
+@@ -292,7 +292,7 @@ int MultiHeadAttention_x86::create_pipeline_wq_int8(const Option& _opt)
+         Option opt1 = opt;
+         opt1.use_bf16_packed = false;
+         opt1.use_bf16_storage = false;
+-        opt1.num_threads = 1;
++        opt1.num_threads = (num_heads < opt.num_threads) ? opt.num_threads : 1;
+         ret = qk_gemm->create_pipeline(opt1);
+         if (ret != 0)
+         {
+@@ -337,7 +337,7 @@ int MultiHeadAttention_x86::create_pipeline_wq_int8(const Option& _opt)
+         Option opt1 = opt;
+         opt1.use_bf16_packed = false;
+         opt1.use_bf16_storage = false;
+-        opt1.num_threads = 1;
++        opt1.num_threads = (num_heads < opt.num_threads) ? opt.num_threads : 1;
+         ret = qkv_gemm->create_pipeline(opt1);
+         if (ret != 0)
+         {
+@@ -671,7 +671,7 @@ int MultiHeadAttention_x86::create_pipeline(const Option& _opt)
+         Option opt1 = opt;
+         opt1.use_bf16_packed = false;
+         opt1.use_bf16_storage = false;
+-        opt1.num_threads = 1;
++        opt1.num_threads = (num_heads < opt.num_threads) ? opt.num_threads : 1;
+         ret = qk_gemm->create_pipeline(opt1);
+         if (ret != 0)
+         {
+@@ -719,7 +719,7 @@ int MultiHeadAttention_x86::create_pipeline(const Option& _opt)
+         Option opt1 = opt;
+         opt1.use_bf16_packed = false;
+         opt1.use_bf16_storage = false;
+-        opt1.num_threads = 1;
++        opt1.num_threads = (num_heads < opt.num_threads) ? opt.num_threads : 1;
+         ret = qkv_gemm->create_pipeline(opt1);
+         if (ret != 0)
+         {
+@@ -991,9 +991,7 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+ 
+     std::vector<int> retqks;
+     retqks.resize(num_heads);
+-    #pragma omp parallel for num_threads(opt.num_threads)
+-    for (int i = 0; i < num_heads; i++)
+-    {
++    auto run_qk_head = [&](int i, int nthreads) {
+         std::vector<Mat> qk_bottom_blobs(2);
+         qk_bottom_blobs[0] = q_affine.row_range(i * embed_dim_per_head, embed_dim_per_head);
+         qk_bottom_blobs[1] = kv_cache ? cached_xk_blob.channel(i) : k_affine.row_range(i * embed_dim_per_head, embed_dim_per_head);
+@@ -1006,8 +1004,19 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+         std::vector<Mat> qk_top_blobs(1);
+         qk_top_blobs[0] = qk_cross.row_range(i * src_seqlen, src_seqlen);
+         Option opt1 = opt;
+-        opt1.num_threads = 1;
++        opt1.num_threads = nthreads;
+         retqks[i] = qk_gemm->forward(qk_bottom_blobs, qk_top_blobs, opt1);
++    };
++    if (num_heads < opt.num_threads)
++    {
++        for (int i = 0; i < num_heads; i++)
++            run_qk_head(i, opt.num_threads);
++    }
++    else
++    {
++        #pragma omp parallel for num_threads(opt.num_threads)
++        for (int i = 0; i < num_heads; i++)
++            run_qk_head(i, 1);
+     }
+     for (int i = 0; i < num_heads; i++)
+     {
+@@ -1053,17 +1062,26 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+ 
+     std::vector<int> retqkvs;
+     retqkvs.resize(num_heads);
+-    #pragma omp parallel for num_threads(opt.num_threads)
+-    for (int i = 0; i < num_heads; i++)
+-    {
++    auto run_qkv_head = [&](int i, int nthreads) {
+         std::vector<Mat> qkv_bottom_blobs(2);
+         qkv_bottom_blobs[0] = qk_cross.row_range(i * src_seqlen, src_seqlen);
+         qkv_bottom_blobs[1] = kv_cache ? v_affine_fp32.channel(i) : v_affine_fp32.row_range(i * embed_dim_per_head, embed_dim_per_head);
+         std::vector<Mat> qkv_top_blobs(1);
+         qkv_top_blobs[0] = qkv_cross.row_range(i * embed_dim_per_head, embed_dim_per_head);
+         Option opt1 = opt;
+-        opt1.num_threads = 1;
++        opt1.num_threads = nthreads;
+         retqkvs[i] = qkv_gemm->forward(qkv_bottom_blobs, qkv_top_blobs, opt1);
++    };
++    if (num_heads < opt.num_threads)
++    {
++        for (int i = 0; i < num_heads; i++)
++            run_qkv_head(i, opt.num_threads);
++    }
++    else
++    {
++        #pragma omp parallel for num_threads(opt.num_threads)
++        for (int i = 0; i < num_heads; i++)
++            run_qkv_head(i, 1);
+     }
+     for (int i = 0; i < num_heads; i++)
+     {

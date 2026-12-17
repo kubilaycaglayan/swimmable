@@ -21,6 +21,18 @@ else
     NCNN_SRC="/work/.private/wasm-build/ncnn"
 fi
 
+# Apply reproducible ncnn patches idempotently
+NCNN_HOST_SRC="${ROOT_DIR}/${NCNN_SRC#/work/}"
+for PATCH_FILE in "${ROOT_DIR}/scripts/patches"/ncnn-*.patch; do
+    [ -f "${PATCH_FILE}" ] || continue
+    if git -C "${NCNN_HOST_SRC}" apply --reverse --check "${PATCH_FILE}" 2>/dev/null; then
+        : # already applied
+    else
+        echo "Applying ncnn patch: $(basename "${PATCH_FILE}")"
+        git -C "${NCNN_HOST_SRC}" apply "${PATCH_FILE}"
+    fi
+done
+
 # Prepare pinned libjpeg-turbo source
 if [ ! -f "${BUILD_ROOT}/libjpeg-turbo-${LIBJPEG_TURBO_VER}/CMakeLists.txt" ]; then
     echo "Downloading libjpeg-turbo ${LIBJPEG_TURBO_VER}..."
