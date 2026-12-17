@@ -1,5 +1,5 @@
 diff --git a/src/layer/x86/multiheadattention_x86.cpp b/src/layer/x86/multiheadattention_x86.cpp
-index 031ac8e..5f2cfbb 100644
+index 031ac8e..1dc8cf1 100644
 --- a/src/layer/x86/multiheadattention_x86.cpp
 +++ b/src/layer/x86/multiheadattention_x86.cpp
 @@ -5,6 +5,17 @@
@@ -56,7 +56,7 @@ index 031ac8e..5f2cfbb 100644
          ret = qkv_gemm->create_pipeline(opt1);
          if (ret != 0)
          {
-@@ -985,15 +996,394 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+@@ -985,15 +996,440 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
              return retk;
      }
  
@@ -106,8 +106,15 @@ index 031ac8e..5f2cfbb 100644
 +
 +                if (b_rem == 16)
 +                {
++                    alignas(32) float q_tile[128 * 16];
++                    for (int d = 0; d < D; d++)
++                    {
++                        memcpy(q_tile + d * 16, q_ptrs[d], 16 * sizeof(float));
++                    }
++                    const float* k_base = k_affine.row(h * D);
++                    const int k_stride = k_affine.w;
 +#if __AVX__
-+                    // 1. Q @ K^T -> scores[dst_seqlen, 16]
++                    // 1. Q @ K^T -> scores[dst_seqlen, 16] (L1-packed q_tile, zero TLB thrash)
 +                    int k = 0;
 +                    for (; k + 3 < dst_seqlen; k += 4)
 +                    {
@@ -115,11 +122,12 @@ index 031ac8e..5f2cfbb 100644
 +                        __m256 a10 = _mm256_setzero_ps(), a11 = _mm256_setzero_ps();
 +                        __m256 a20 = _mm256_setzero_ps(), a21 = _mm256_setzero_ps();
 +                        __m256 a30 = _mm256_setzero_ps(), a31 = _mm256_setzero_ps();
-+                        for (int d = 0; d < D; d++)
++                        const float* qp = q_tile;
++                        const float* kp = k_base + k;
++                        for (int d = 0; d < D; d++, qp += 16, kp += k_stride)
 +                        {
-+                            const __m256 qv0 = _mm256_loadu_ps(q_ptrs[d]);
-+                            const __m256 qv1 = _mm256_loadu_ps(q_ptrs[d] + 8);
-+                            const float* kp = k_ptrs[d] + k;
++                            const __m256 qv0 = _mm256_load_ps(qp);
++                            const __m256 qv1 = _mm256_load_ps(qp + 8);
 +                            const __m256 k0 = _mm256_broadcast_ss(kp + 0);
 +                            const __m256 k1 = _mm256_broadcast_ss(kp + 1);
 +                            const __m256 k2 = _mm256_broadcast_ss(kp + 2);
@@ -145,11 +153,13 @@ index 031ac8e..5f2cfbb 100644
 +                    for (; k < dst_seqlen; k++)
 +                    {
 +                        __m256 a00 = _mm256_setzero_ps(), a01 = _mm256_setzero_ps();
-+                        for (int d = 0; d < D; d++)
++                        const float* qp = q_tile;
++                        const float* kp = k_base + k;
++                        for (int d = 0; d < D; d++, qp += 16, kp += k_stride)
 +                        {
-+                            const __m256 k0 = _mm256_broadcast_ss(k_ptrs[d] + k);
-+                            a00 = _mm256_comp_fmadd_ps(_mm256_loadu_ps(q_ptrs[d]), k0, a00);
-+                            a01 = _mm256_comp_fmadd_ps(_mm256_loadu_ps(q_ptrs[d] + 8), k0, a01);
++                            const __m256 k0 = _mm256_broadcast_ss(kp);
++                            a00 = _mm256_comp_fmadd_ps(_mm256_load_ps(qp), k0, a00);
++                            a01 = _mm256_comp_fmadd_ps(_mm256_load_ps(qp + 8), k0, a01);
 +                        }
 +                        _mm256_store_ps(scores + k * 16 + 0, a00);
 +                        _mm256_store_ps(scores + k * 16 + 8, a01);
@@ -229,50 +239,86 @@ index 031ac8e..5f2cfbb 100644
 +                        _mm256_storeu_ps(out_ptrs[d] + 8, _mm256_mul_ps(o01, vinv1));
 +                    }
 +#elif __SSE2__
-+                    // 1. Q @ K^T -> scores[dst_seqlen, 16]
++                    // 1. Q @ K^T -> scores[dst_seqlen, 16] (L1-packed q_tile + k+=4 across 2x8 halves)
 +                    int k = 0;
-+                    for (; k + 1 < dst_seqlen; k += 2)
++                    for (; k + 3 < dst_seqlen; k += 4)
 +                    {
-+                        __m128 a00 = _mm_setzero_ps(), a01 = _mm_setzero_ps(), a02 = _mm_setzero_ps(), a03 = _mm_setzero_ps();
-+                        __m128 a10 = _mm_setzero_ps(), a11 = _mm_setzero_ps(), a12 = _mm_setzero_ps(), a13 = _mm_setzero_ps();
-+                        for (int d = 0; d < D; d++)
++                        __m128 a00 = _mm_setzero_ps(), a01 = _mm_setzero_ps();
++                        __m128 a10 = _mm_setzero_ps(), a11 = _mm_setzero_ps();
++                        __m128 a20 = _mm_setzero_ps(), a21 = _mm_setzero_ps();
++                        __m128 a30 = _mm_setzero_ps(), a31 = _mm_setzero_ps();
++                        const float* qp = q_tile;
++                        const float* kp = k_base + k;
++                        for (int d = 0; d < D; d++, qp += 16, kp += k_stride)
 +                        {
-+                            const float* qp = q_ptrs[d];
-+                            const __m128 qv0 = _mm_loadu_ps(qp + 0);
-+                            const __m128 qv1 = _mm_loadu_ps(qp + 4);
-+                            const __m128 qv2 = _mm_loadu_ps(qp + 8);
-+                            const __m128 qv3 = _mm_loadu_ps(qp + 12);
-+                            const __m128 k0 = _mm_set1_ps(k_ptrs[d][k + 0]);
-+                            const __m128 k1 = _mm_set1_ps(k_ptrs[d][k + 1]);
++                            const __m128 qv0 = _mm_load_ps(qp + 0);
++                            const __m128 qv1 = _mm_load_ps(qp + 4);
++                            const __m128 k0 = _mm_set1_ps(kp[0]);
++                            const __m128 k1 = _mm_set1_ps(kp[1]);
++                            const __m128 k2 = _mm_set1_ps(kp[2]);
++                            const __m128 k3 = _mm_set1_ps(kp[3]);
 +                            a00 = _mm_comp_fmadd_ps(qv0, k0, a00);
 +                            a01 = _mm_comp_fmadd_ps(qv1, k0, a01);
-+                            a02 = _mm_comp_fmadd_ps(qv2, k0, a02);
-+                            a03 = _mm_comp_fmadd_ps(qv3, k0, a03);
 +                            a10 = _mm_comp_fmadd_ps(qv0, k1, a10);
 +                            a11 = _mm_comp_fmadd_ps(qv1, k1, a11);
-+                            a12 = _mm_comp_fmadd_ps(qv2, k1, a12);
-+                            a13 = _mm_comp_fmadd_ps(qv3, k1, a13);
++                            a20 = _mm_comp_fmadd_ps(qv0, k2, a20);
++                            a21 = _mm_comp_fmadd_ps(qv1, k2, a21);
++                            a30 = _mm_comp_fmadd_ps(qv0, k3, a30);
++                            a31 = _mm_comp_fmadd_ps(qv1, k3, a31);
 +                        }
 +                        _mm_store_ps(scores + (k + 0) * 16 + 0, a00);
 +                        _mm_store_ps(scores + (k + 0) * 16 + 4, a01);
-+                        _mm_store_ps(scores + (k + 0) * 16 + 8, a02);
-+                        _mm_store_ps(scores + (k + 0) * 16 + 12, a03);
 +                        _mm_store_ps(scores + (k + 1) * 16 + 0, a10);
 +                        _mm_store_ps(scores + (k + 1) * 16 + 4, a11);
-+                        _mm_store_ps(scores + (k + 1) * 16 + 8, a12);
-+                        _mm_store_ps(scores + (k + 1) * 16 + 12, a13);
++                        _mm_store_ps(scores + (k + 2) * 16 + 0, a20);
++                        _mm_store_ps(scores + (k + 2) * 16 + 4, a21);
++                        _mm_store_ps(scores + (k + 3) * 16 + 0, a30);
++                        _mm_store_ps(scores + (k + 3) * 16 + 4, a31);
++
++                        __m128 b00 = _mm_setzero_ps(), b01 = _mm_setzero_ps();
++                        __m128 b10 = _mm_setzero_ps(), b11 = _mm_setzero_ps();
++                        __m128 b20 = _mm_setzero_ps(), b21 = _mm_setzero_ps();
++                        __m128 b30 = _mm_setzero_ps(), b31 = _mm_setzero_ps();
++                        qp = q_tile + 8;
++                        kp = k_base + k;
++                        for (int d = 0; d < D; d++, qp += 16, kp += k_stride)
++                        {
++                            const __m128 qv2 = _mm_load_ps(qp + 0);
++                            const __m128 qv3 = _mm_load_ps(qp + 4);
++                            const __m128 k0 = _mm_set1_ps(kp[0]);
++                            const __m128 k1 = _mm_set1_ps(kp[1]);
++                            const __m128 k2 = _mm_set1_ps(kp[2]);
++                            const __m128 k3 = _mm_set1_ps(kp[3]);
++                            b00 = _mm_comp_fmadd_ps(qv2, k0, b00);
++                            b01 = _mm_comp_fmadd_ps(qv3, k0, b01);
++                            b10 = _mm_comp_fmadd_ps(qv2, k1, b10);
++                            b11 = _mm_comp_fmadd_ps(qv3, k1, b11);
++                            b20 = _mm_comp_fmadd_ps(qv2, k2, b20);
++                            b21 = _mm_comp_fmadd_ps(qv3, k2, b21);
++                            b30 = _mm_comp_fmadd_ps(qv2, k3, b30);
++                            b31 = _mm_comp_fmadd_ps(qv3, k3, b31);
++                        }
++                        _mm_store_ps(scores + (k + 0) * 16 + 8, b00);
++                        _mm_store_ps(scores + (k + 0) * 16 + 12, b01);
++                        _mm_store_ps(scores + (k + 1) * 16 + 8, b10);
++                        _mm_store_ps(scores + (k + 1) * 16 + 12, b11);
++                        _mm_store_ps(scores + (k + 2) * 16 + 8, b20);
++                        _mm_store_ps(scores + (k + 2) * 16 + 12, b21);
++                        _mm_store_ps(scores + (k + 3) * 16 + 8, b30);
++                        _mm_store_ps(scores + (k + 3) * 16 + 12, b31);
 +                    }
 +                    for (; k < dst_seqlen; k++)
 +                    {
 +                        __m128 a00 = _mm_setzero_ps(), a01 = _mm_setzero_ps(), a02 = _mm_setzero_ps(), a03 = _mm_setzero_ps();
-+                        for (int d = 0; d < D; d++)
++                        const float* qp = q_tile;
++                        const float* kp = k_base + k;
++                        for (int d = 0; d < D; d++, qp += 16, kp += k_stride)
 +                        {
-+                            const float* qp = q_ptrs[d];
-+                            const __m128 k0 = _mm_set1_ps(k_ptrs[d][k]);
-+                            a00 = _mm_comp_fmadd_ps(_mm_loadu_ps(qp + 0), k0, a00);
-+                            a01 = _mm_comp_fmadd_ps(_mm_loadu_ps(qp + 4), k0, a01);
-+                            a02 = _mm_comp_fmadd_ps(_mm_loadu_ps(qp + 8), k0, a02);
-+                            a03 = _mm_comp_fmadd_ps(_mm_loadu_ps(qp + 12), k0, a03);
++                            const __m128 k0 = _mm_set1_ps(kp[0]);
++                            a00 = _mm_comp_fmadd_ps(_mm_load_ps(qp + 0), k0, a00);
++                            a01 = _mm_comp_fmadd_ps(_mm_load_ps(qp + 4), k0, a01);
++                            a02 = _mm_comp_fmadd_ps(_mm_load_ps(qp + 8), k0, a02);
++                            a03 = _mm_comp_fmadd_ps(_mm_load_ps(qp + 12), k0, a03);
 +                        }
 +                        _mm_store_ps(scores + k * 16 + 0, a00);
 +                        _mm_store_ps(scores + k * 16 + 4, a01);
@@ -454,7 +500,7 @@ index 031ac8e..5f2cfbb 100644
          std::vector<Mat> qk_bottom_blobs(2);
          qk_bottom_blobs[0] = q_affine.row_range(i * embed_dim_per_head, embed_dim_per_head);
          qk_bottom_blobs[1] = kv_cache ? cached_xk_blob.channel(i) : k_affine.row_range(i * embed_dim_per_head, embed_dim_per_head);
-@@ -1006,8 +1396,19 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+@@ -1006,8 +1442,19 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
          std::vector<Mat> qk_top_blobs(1);
          qk_top_blobs[0] = qk_cross.row_range(i * src_seqlen, src_seqlen);
          Option opt1 = opt;
@@ -475,7 +521,7 @@ index 031ac8e..5f2cfbb 100644
      }
      for (int i = 0; i < num_heads; i++)
      {
-@@ -1053,17 +1454,26 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
+@@ -1053,17 +1500,26 @@ int MultiHeadAttention_x86::forward(const std::vector<Mat>& bottom_blobs, std::v
  
      std::vector<int> retqkvs;
      retqkvs.resize(num_heads);
@@ -506,3 +552,160 @@ index 031ac8e..5f2cfbb 100644
      }
      for (int i = 0; i < num_heads; i++)
      {
+diff --git a/src/layer/x86/sdpa_prefill.h b/src/layer/x86/sdpa_prefill.h
+index f419a61..65ec8f7 100644
+--- a/src/layer/x86/sdpa_prefill.h
++++ b/src/layer/x86/sdpa_prefill.h
+@@ -43,7 +43,7 @@ static int sdpa_value_panel_width(int remain)
+ static int sdpa_prefill_get_optimal_tile_n(int head_dim, int value_dim, int key_seqlen, int query_storage_size, int key_storage_size, int value_storage_size, int mask_storage_size, int TILE_M)
+ {
+     int tile_n_align = 2;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+ #if __SSE2__
+     tile_n_align = 4;
+ #if __AVX__
+@@ -539,7 +539,7 @@ static void sdpa_pack_key_tile(const Mat& key, Mat& packed_key, int src_begin, i
+     float* panel = packed_key;
+     int j = 0;
+ #if __SSE2__
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+ #if __AVX__
+ #if __AVX512F__
+     for (; j + 15 < max_seqlen; j += 16)
+@@ -1096,7 +1096,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     {
+                         const int max_nn = std::min(NR, max_jj - jj);
+                         int j = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                         for (; j + 15 < max_nn; j += 16)
+                         {
+                             __m512 _sum0 = _mm512_setzero_ps();
+@@ -1326,7 +1326,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                 __m512 _sum0 = _mm512_setzero_ps();
+                 float* pS = scoreptr;
+                 int j = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                 __m512 _sum1 = _mm512_setzero_ps();
+                 __m512 _sum2 = _mm512_setzero_ps();
+                 __m512 _sum3 = _mm512_setzero_ps();
+@@ -1355,7 +1355,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     _sum0 = _mm512_add_ps(_sum0, _p);
+                 }
+                 __m512 _sum = _sum0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                 _sum = _mm512_add_ps(_mm512_add_ps(_sum, _sum1), _mm512_add_ps(_sum2, _sum3));
+ #endif // defined(__x86_64__) || defined(_M_X64)
+                 __mmask16 alpha_active = _mm512_cmp_ps_mask(_l, _mm512_setzero_ps(), _CMP_NEQ_OQ);
+@@ -1371,7 +1371,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     float* outptr = outT_ptr + (size_t)ii * value_dim;
+                     const float* valueptr = value_head.row(n);
+                     int d = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                     for (; d + 7 < value_dim; d += 8)
+                     {
+                         __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+@@ -1458,7 +1458,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     {
+                         const int value_panel_width = sdpa_value_panel_width(value_dim - d);
+                         int lane = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                         for (; lane + 15 < value_panel_width; lane += 16)
+                         {
+                             __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+@@ -1654,7 +1654,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     {
+                         const int value_panel_width = sdpa_value_panel_width(value_dim - d);
+                         int lane = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                         for (; lane + 15 < value_panel_width; lane += 16)
+                         {
+                             __m512 _out0 = _mm512_mul_ps(_mm512_loadu_ps(outptr), _alpha);
+@@ -1895,7 +1895,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     {
+                         const int max_nn = std::min(NR, max_jj - jj);
+                         int j = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                         for (; j + 7 < max_nn; j += 8)
+                         {
+                             __m256 _sum0 = _mm256_setzero_ps();
+@@ -2039,7 +2039,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                 __m256 _sum0 = _mm256_setzero_ps();
+                 float* pS = scoreptr;
+                 int j = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                 __m256 _sum1 = _mm256_setzero_ps();
+                 __m256 _sum2 = _mm256_setzero_ps();
+                 __m256 _sum3 = _mm256_setzero_ps();
+@@ -2068,7 +2068,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     _sum0 = _mm256_add_ps(_sum0, _p);
+                 }
+                 __m256 _sum = _sum0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                 _sum = _mm256_add_ps(_mm256_add_ps(_sum, _sum1), _mm256_add_ps(_sum2, _sum3));
+ #endif // defined(__x86_64__) || defined(_M_X64)
+                 __m256 _alpha_active = _mm256_cmp_ps(_l, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+@@ -2084,7 +2084,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     float* outptr = outT_ptr + (size_t)ii * value_dim;
+                     const float* valueptr = value_head.row(n);
+                     int d = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                     for (; d + 7 < value_dim; d += 8)
+                     {
+                         __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+@@ -2171,7 +2171,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     {
+                         const int value_panel_width = sdpa_value_panel_width(value_dim - d);
+                         int lane = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                         for (; lane + 7 < value_panel_width; lane += 8)
+                         {
+                             __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+@@ -2301,7 +2301,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     {
+                         const int value_panel_width = sdpa_value_panel_width(value_dim - d);
+                         int lane = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                         for (; lane + 7 < value_panel_width; lane += 8)
+                         {
+                             __m256 _out0 = _mm256_mul_ps(_mm256_loadu_ps(outptr), _alpha);
+@@ -2561,7 +2561,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                 __m128 _sum0 = _mm_setzero_ps();
+                 float* pS = scoreptr;
+                 int j = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                 __m128 _sum1 = _mm_setzero_ps();
+                 __m128 _sum2 = _mm_setzero_ps();
+                 __m128 _sum3 = _mm_setzero_ps();
+@@ -2590,7 +2590,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     _sum0 = _mm_add_ps(_sum0, _p);
+                 }
+                 __m128 _sum = _sum0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                 _sum = _mm_add_ps(_mm_add_ps(_sum, _sum1), _mm_add_ps(_sum2, _sum3));
+ #endif // defined(__x86_64__) || defined(_M_X64)
+                 __m128 _alpha_active = _mm_cmpneq_ps(_l, _mm_setzero_ps());
+@@ -2607,7 +2607,7 @@ static void sdpa_attention_tile(const Mat& queryT, const Mat& key_head, const Ma
+                     float* outptr = outT_ptr + (size_t)ii * value_dim;
+                     const float* valueptr = value_head.row(n);
+                     int d = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+                     for (; d + 7 < value_dim; d += 8)
+                     {
+                         __m128 _out0 = _mm_mul_ps(_mm_loadu_ps(outptr), _alpha);
