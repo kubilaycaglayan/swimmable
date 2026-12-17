@@ -250,3 +250,18 @@ Start locally with **P1 (Native CPU Server upgrade)** and **P2 + P4 (Wasm/Server
 | **P8** | Rejected | — | `SegFormer++ 2×2` (`s12`): only `−3.1%` ORT latency | **Failed parity guard** (`max |Δ| 0.0686 > 0.01`) |
 | **P9** | Evaluated | — | OpenVINO `66.9 ms` model-only vs `ncnn` `~60–69 ms`; ORT `124.2 ms` | Kept `ncnn` (`126.0 MiB` vs `454.7` / `554.5 MiB` RSS) |
 | **P10** | Next Milestone | — | Next-gen CNN (`MobileOne-S0` / `MobileNetV4-Conv-S` / `RepViT`) in training repo | Est. 5–10× faster, −50–70% RAM |
+
+---
+
+## 7. Final Measured Baselines After Adopted Changes (`563ae68`, `frontend@252393f`)
+
+Fresh standalone post-commit verification on `i7-8750H` (`MALLOC_ARENA_MAX=1` for server; `node scripts/test-wasm-ncnn-parity.mjs --rsimd` with `user 50.47s`, `sys 1.64s`, `171% CPU`, `wall 30.47s` for Wasm):
+
+| Target & Workload | Original (Sec 1) | New Final Baseline (`563ae68`) | Latency Delta | Memory (Before → After) | Parity (`max \|Δ\|`) |
+| --- | ---: | ---: | ---: | --- | ---: |
+| **Wasm MT 4T (`rsimd`) · 12MP JPEG** | `357.9 ms` avg | **`316.3 ms`** avg (**`298.3 ms`** med) | **−41.6 ms (−11.6%)** | `88.0 → 88.0 MiB` (`0 B` growth) | `0.003337` |
+| **Wasm ST 1T (`rsimd`) · 12MP JPEG** | `602.5 ms` med | **`571.0 ms`** avg (**`572.7 ms`** med) | **−29.8 ms (−4.9%)** | `85.3 → 83.2 MiB` (**`−2.1 MiB`**) | `0.003337` |
+| **Wasm MT 4T (`rsimd`) · Live `720×1280`** | `243.3 ms` (`4.11 FPS`) | **`214.8 ms`** (**`4.66 FPS`**) | **−28.5 ms (−11.7%)** | `53.1 → 53.1 MiB` | `100% no_water` |
+| **Wasm MT 4T (`rsimd`) · Live JIT (12f)** | `138.3 ms` (`7.23 FPS`) | **`105.6 ms`** (**`9.47 FPS`**) | **−32.7 ms (−23.6%)** | `53.1 → 51.1 MiB` (**`−2.0 MiB`**) | `100% no_water` |
+| **Native Server (4T) · 12MP JPEG** | `295.9 ms` med | **`135.1 ms`** med (`420 ms` CPU/req) | **−160.8 ms (−54.3%)** | `201.5 → 125.9 MiB` (**`−75.6 MiB`**) | `0.001407` |
+| **Native Server (4T) · 12MP HEIC** | `452.8 ms` med | **`294.2 ms`** med (`900 ms` CPU/req) | **−158.6 ms (−35.0%)** | `211.4 → 206.5 MiB` (**`−4.9 MiB`**) | `0.000000` |
