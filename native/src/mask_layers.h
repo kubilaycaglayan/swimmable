@@ -4,6 +4,29 @@
 #include <cstring>
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
+namespace swimmable_simd {
+static inline v128_t fmadd_f32x4(v128_t a, v128_t b, v128_t c) {
+#ifdef __wasm_relaxed_simd__
+    return wasm_f32x4_relaxed_madd(a, b, c);
+#else
+    return wasm_f32x4_add(wasm_f32x4_mul(a, b), c);
+#endif
+}
+static inline v128_t fmax_f32x4(v128_t a, v128_t b) {
+#ifdef __wasm_relaxed_simd__
+    return wasm_f32x4_relaxed_max(a, b);
+#else
+    return wasm_f32x4_max(a, b);
+#endif
+}
+static inline v128_t trunc_i32x4(v128_t a) {
+#ifdef __wasm_relaxed_simd__
+    return wasm_i32x4_relaxed_trunc_f32x4(a);
+#else
+    return wasm_i32x4_trunc_sat_f32x4(a);
+#endif
+}
+}  // namespace swimmable_simd
 #elif defined(__AVX2__)
 #include <immintrin.h>
 namespace swimmable_simd {
@@ -27,6 +50,13 @@ static inline __m128 fmadd128_ps(__m128 a, __m128 b, __m128 c) {
     return _mm_fmadd_ps(a, b, c);
 #else
     return _mm_add_ps(_mm_mul_ps(a, b), c);
+#endif
+}
+static inline __m256 fnmadd256_ps(__m256 a, __m256 b, __m256 c) {
+#ifdef __FMA__
+    return _mm256_fnmadd_ps(a, b, c);
+#else
+    return _mm256_sub_ps(c, _mm256_mul_ps(a, b));
 #endif
 }
 }  // namespace swimmable_simd
@@ -320,8 +350,13 @@ public:
         float* out_ch0 = top_blob.channel(0);
         float* out_ch1 = top_blob.channel(1);
 
+        const bool preinterp_f0 = (mid_c_ == 256 && f0.w <= 16 && f0.c * ep0 == mid_c_);
+        const bool preinterp_f1 = (mid_c_ == 256 && f1.w <= 32 && f1.c * ep1 == mid_c_);
+
         #pragma omp parallel for num_threads(opt.num_threads)
         for (int dy = 0; dy < dh; ++dy) {
+            alignas(32) float v0_row[16 * 256];
+            alignas(32) float v1_row[32 * 256];
             // Hoist row pointers once per dy (eliminates ~800k channel() calls per frame)
             const float* f63_r[32];
             for (int q = 0; q < f63.c; ++q) f63_r[q] = f63.channel(q).row(dy);
@@ -335,6 +370,122 @@ public:
             const float fy2_1 = tab2.ay[dy], fy2_0 = 1.f - fy2_1;
             const float fy1_1 = tab1.ay[dy], fy1_0 = 1.f - fy1_1;
             const float fy0_1 = tab0.ay[dy], fy0_0 = 1.f - fy0_1;
+
+            // Pre-interpolate f0 (14x256 = 14 KB) and f1 (28x256 = 28 KB) vertically once per dy
+            // into contiguous HWC [sx, mid_c] buffers so the inner dx=0..111 loop does 2 contiguous FMAs per branch.
+            auto preinterp_branch = [](float* dst_hwc, const float* const* r0s, const float* const* r1s,
+                                       int sw, int chs, int ep, float fy0, float fy1) {
+                if (ep == 8) {
+#ifdef __AVX2__
+                    const __m256 vfy0 = _mm256_set1_ps(fy0);
+                    const __m256 vfy1 = _mm256_set1_ps(fy1);
+                    for (int q = 0; q < chs; ++q) {
+                        const float* r0 = r0s[q];
+                        const float* r1 = r1s[q];
+                        const int ch_off = q * 8;
+                        for (int sx = 0; sx < sw; ++sx) {
+                            __m256 v = _mm256_mul_ps(_mm256_loadu_ps(r0 + sx * 8), vfy0);
+                            v = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(r1 + sx * 8), vfy1, v);
+                            _mm256_storeu_ps(dst_hwc + sx * 256 + ch_off, v);
+                        }
+                    }
+#else
+                    for (int q = 0; q < chs; ++q) {
+                        const float* r0 = r0s[q];
+                        const float* r1 = r1s[q];
+                        const int ch_off = q * 8;
+                        for (int sx = 0; sx < sw; ++sx) {
+                            float* d = dst_hwc + sx * 256 + ch_off;
+                            for (int l = 0; l < 8; ++l) d[l] = r0[sx * 8 + l] * fy0 + r1[sx * 8 + l] * fy1;
+                        }
+                    }
+#endif
+                } else if (ep == 4) {
+#ifdef __wasm_simd128__
+                    const v128_t vfy0 = wasm_f32x4_splat(fy0);
+                    const v128_t vfy1 = wasm_f32x4_splat(fy1);
+                    for (int q = 0; q < chs; ++q) {
+                        const float* r0 = r0s[q];
+                        const float* r1 = r1s[q];
+                        const int ch_off = q * 4;
+                        for (int sx = 0; sx < sw; ++sx) {
+                            v128_t v = wasm_f32x4_mul(wasm_v128_load(r0 + sx * 4), vfy0);
+                            v = swimmable_simd::fmadd_f32x4(wasm_v128_load(r1 + sx * 4), vfy1, v);
+                            wasm_v128_store(dst_hwc + sx * 256 + ch_off, v);
+                        }
+                    }
+#elif defined(__AVX2__)
+                    const __m128 vfy0 = _mm_set1_ps(fy0);
+                    const __m128 vfy1 = _mm_set1_ps(fy1);
+                    for (int q = 0; q < chs; ++q) {
+                        const float* r0 = r0s[q];
+                        const float* r1 = r1s[q];
+                        const int ch_off = q * 4;
+                        for (int sx = 0; sx < sw; ++sx) {
+                            __m128 v = _mm_mul_ps(_mm_loadu_ps(r0 + sx * 4), vfy0);
+                            v = swimmable_simd::fmadd128_ps(_mm_loadu_ps(r1 + sx * 4), vfy1, v);
+                            _mm_store_ps(dst_hwc + sx * 256 + ch_off, v);
+                        }
+                    }
+#else
+                    for (int q = 0; q < chs; ++q) {
+                        const float* r0 = r0s[q];
+                        const float* r1 = r1s[q];
+                        const int ch_off = q * 4;
+                        for (int sx = 0; sx < sw; ++sx) {
+                            float* d = dst_hwc + sx * 256 + ch_off;
+                            for (int l = 0; l < 4; ++l) d[l] = r0[sx * 4 + l] * fy0 + r1[sx * 4 + l] * fy1;
+                        }
+                    }
+#endif
+                } else {
+                    for (int q = 0; q < chs; ++q) {
+                        const float* r0 = r0s[q];
+                        const float* r1 = r1s[q];
+                        for (int sx = 0; sx < sw; ++sx) {
+                            dst_hwc[sx * 256 + q] = r0[sx] * fy0 + r1[sx] * fy1;
+                        }
+                    }
+                }
+            };
+
+            if (preinterp_f0) preinterp_branch(v0_row, f0_r0, f0_r1, f0.w, f0.c, ep0, fy0_0, fy0_1);
+            if (preinterp_f1) preinterp_branch(v1_row, f1_r0, f1_r1, f1.w, f1.c, ep1, fy1_0, fy1_1);
+
+            auto add_preinterp_row = [](float* acc, const float* vrow, int sx0, int sx1, float fx1) {
+                const float fx0 = 1.f - fx1;
+                const float* p0 = vrow + sx0 * 256;
+                const float* p1 = vrow + sx1 * 256;
+#ifdef __wasm_simd128__
+                const v128_t vfx0 = wasm_f32x4_splat(fx0);
+                const v128_t vfx1 = wasm_f32x4_splat(fx1);
+                for (int m = 0; m < 256; m += 8) {
+                    v128_t a0 = wasm_v128_load(acc + m);
+                    v128_t a1 = wasm_v128_load(acc + m + 4);
+                    a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(p0 + m), vfx0, a0);
+                    a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(p0 + m + 4), vfx0, a1);
+                    a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(p1 + m), vfx1, a0);
+                    a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(p1 + m + 4), vfx1, a1);
+                    wasm_v128_store(acc + m, a0);
+                    wasm_v128_store(acc + m + 4, a1);
+                }
+#elif defined(__AVX2__)
+                const __m256 vfx0 = _mm256_set1_ps(fx0);
+                const __m256 vfx1 = _mm256_set1_ps(fx1);
+                for (int m = 0; m < 256; m += 16) {
+                    __m256 a0 = _mm256_load_ps(acc + m);
+                    __m256 a1 = _mm256_load_ps(acc + m + 8);
+                    a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p0 + m), vfx0, a0);
+                    a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p0 + m + 8), vfx0, a1);
+                    a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p1 + m), vfx1, a0);
+                    a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(p1 + m + 8), vfx1, a1);
+                    _mm256_store_ps(acc + m, a0);
+                    _mm256_store_ps(acc + m + 8, a1);
+                }
+#else
+                for (int m = 0; m < 256; ++m) acc[m] += p0[m] * fx0 + p1[m] * fx1;
+#endif
+            };
 
             auto add_branch_row = [](float* acc, const float* const* r0s, const float* const* r1s,
                                      int chs, int ep, float fy0, float fy1, int x0, int x1, float fx1) {
@@ -376,10 +527,10 @@ public:
                     for (int q = 0; q < chs; ++q) {
                         float* dst = acc + q * 4;
                         v128_t v = wasm_v128_load(dst);
-                        v = wasm_f32x4_add(v, wasm_f32x4_mul(wasm_v128_load(r0s[q] + x0), vw00));
-                        v = wasm_f32x4_add(v, wasm_f32x4_mul(wasm_v128_load(r0s[q] + x1), vw01));
-                        v = wasm_f32x4_add(v, wasm_f32x4_mul(wasm_v128_load(r1s[q] + x0), vw10));
-                        v = wasm_f32x4_add(v, wasm_f32x4_mul(wasm_v128_load(r1s[q] + x1), vw11));
+                        v = swimmable_simd::fmadd_f32x4(wasm_v128_load(r0s[q] + x0), vw00, v);
+                        v = swimmable_simd::fmadd_f32x4(wasm_v128_load(r0s[q] + x1), vw01, v);
+                        v = swimmable_simd::fmadd_f32x4(wasm_v128_load(r1s[q] + x0), vw10, v);
+                        v = swimmable_simd::fmadd_f32x4(wasm_v128_load(r1s[q] + x1), vw11, v);
                         wasm_v128_store(dst, v);
                     }
 #elif defined(__AVX2__)
@@ -465,10 +616,10 @@ public:
                         const v128_t vv3 = wasm_f32x4_splat(v3);
                         for (int m = 0; m < mid_c_; m += 4) {
                             v128_t a = wasm_v128_load(acc + m);
-                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv0, wasm_v128_load(w0 + m)));
-                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv1, wasm_v128_load(w1 + m)));
-                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv2, wasm_v128_load(w2 + m)));
-                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv3, wasm_v128_load(w3 + m)));
+                            a = swimmable_simd::fmadd_f32x4(vv0, wasm_v128_load(w0 + m), a);
+                            a = swimmable_simd::fmadd_f32x4(vv1, wasm_v128_load(w1 + m), a);
+                            a = swimmable_simd::fmadd_f32x4(vv2, wasm_v128_load(w2 + m), a);
+                            a = swimmable_simd::fmadd_f32x4(vv3, wasm_v128_load(w3 + m), a);
                             wasm_v128_store(acc + m, a);
                         }
 #elif defined(__AVX2__)
@@ -498,7 +649,7 @@ public:
                         const v128_t vv = wasm_f32x4_splat(v);
                         for (int m = 0; m < mid_c_; m += 4) {
                             v128_t a = wasm_v128_load(acc + m);
-                            a = wasm_f32x4_add(a, wasm_f32x4_mul(vv, wasm_v128_load(wq + m)));
+                            a = swimmable_simd::fmadd_f32x4(vv, wasm_v128_load(wq + m), a);
                             wasm_v128_store(acc + m, a);
                         }
 #elif defined(__AVX2__)
@@ -515,17 +666,25 @@ public:
                 }
 
                 add_branch_row(acc, f2_r0, f2_r1, f2.c, ep2, fy2_0, fy2_1, tab2.x0[dx], tab2.x1[dx], tab2.ax[dx]);
-                add_branch_row(acc, f1_r0, f1_r1, f1.c, ep1, fy1_0, fy1_1, tab1.x0[dx], tab1.x1[dx], tab1.ax[dx]);
-                add_branch_row(acc, f0_r0, f0_r1, f0.c, ep0, fy0_0, fy0_1, tab0.x0[dx], tab0.x1[dx], tab0.ax[dx]);
+                if (preinterp_f1) {
+                    add_preinterp_row(acc, v1_row, tab1.x0[dx] / ep1, tab1.x1[dx] / ep1, tab1.ax[dx]);
+                } else {
+                    add_branch_row(acc, f1_r0, f1_r1, f1.c, ep1, fy1_0, fy1_1, tab1.x0[dx], tab1.x1[dx], tab1.ax[dx]);
+                }
+                if (preinterp_f0) {
+                    add_preinterp_row(acc, v0_row, tab0.x0[dx] / ep0, tab0.x1[dx] / ep0, tab0.ax[dx]);
+                } else {
+                    add_branch_row(acc, f0_r0, f0_r1, f0.c, ep0, fy0_0, fy0_1, tab0.x0[dx], tab0.x1[dx], tab0.ax[dx]);
+                }
 
                 float s0 = b44_0, s1 = b44_1;
 #ifdef __wasm_simd128__
                 const v128_t vzero = wasm_f32x4_splat(0.f);
                 v128_t vs0 = vzero, vs1 = vzero;
                 for (int m = 0; m < mid_c_; m += 4) {
-                    const v128_t a = wasm_f32x4_max(wasm_v128_load(acc + m), vzero);
-                    vs0 = wasm_f32x4_add(vs0, wasm_f32x4_mul(a, wasm_v128_load(w44_0 + m)));
-                    vs1 = wasm_f32x4_add(vs1, wasm_f32x4_mul(a, wasm_v128_load(w44_1 + m)));
+                    const v128_t a = swimmable_simd::fmax_f32x4(wasm_v128_load(acc + m), vzero);
+                    vs0 = swimmable_simd::fmadd_f32x4(a, wasm_v128_load(w44_0 + m), vs0);
+                    vs1 = swimmable_simd::fmadd_f32x4(a, wasm_v128_load(w44_1 + m), vs1);
                 }
                 s0 += wasm_f32x4_extract_lane(vs0, 0) + wasm_f32x4_extract_lane(vs0, 1) +
                       wasm_f32x4_extract_lane(vs0, 2) + wasm_f32x4_extract_lane(vs0, 3);
@@ -621,32 +780,32 @@ public:
 #ifdef __wasm_simd128__
         auto gelu_f32x4 = [](v128_t x) -> v128_t {
             // Exact FP32 GELU(x) = 0.5 * x * erfc(-x / sqrt(2)) via Abramowitz-Stegun 7.1.26 (max err 1.5e-7)
+            // Estrin's scheme for parallel FMA evaluation + relaxed SIMD FMA/max/trunc when enabled.
             const v128_t c_zero = wasm_f32x4_splat(0.0f);
             const v128_t c_half = wasm_f32x4_splat(0.5f);
             const v128_t c_1 = wasm_f32x4_splat(1.0f);
             const v128_t z = wasm_f32x4_mul(wasm_f32x4_abs(x), wasm_f32x4_splat(0.7071067811865475f));
-            const v128_t t = wasm_f32x4_div(c_1, wasm_f32x4_add(c_1, wasm_f32x4_mul(wasm_f32x4_splat(0.3275911f), z)));
-            v128_t poly = wasm_f32x4_splat(1.061405429f);
-            poly = wasm_f32x4_add(wasm_f32x4_mul(poly, t), wasm_f32x4_splat(-1.453152027f));
-            poly = wasm_f32x4_add(wasm_f32x4_mul(poly, t), wasm_f32x4_splat(1.421413741f));
-            poly = wasm_f32x4_add(wasm_f32x4_mul(poly, t), wasm_f32x4_splat(-0.284496736f));
-            poly = wasm_f32x4_add(wasm_f32x4_mul(poly, t), wasm_f32x4_splat(0.254829592f));
-            poly = wasm_f32x4_mul(poly, t);
+            const v128_t t = wasm_f32x4_div(c_1, swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(0.3275911f), z, c_1));
+            const v128_t t2 = wasm_f32x4_mul(t, t);
+            const v128_t p01 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(-0.284496736f), t, wasm_f32x4_splat(0.254829592f));
+            const v128_t p23 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(-1.453152027f), t, wasm_f32x4_splat(1.421413741f));
+            const v128_t p234 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(1.061405429f), t2, p23);
+            const v128_t poly = wasm_f32x4_mul(t, swimmable_simd::fmadd_f32x4(p234, t2, p01));
             // u = -z*z, clamped to [-88, 0]
-            const v128_t u = wasm_f32x4_max(wasm_f32x4_neg(wasm_f32x4_mul(z, z)), wasm_f32x4_splat(-88.0f));
+            const v128_t u = swimmable_simd::fmax_f32x4(wasm_f32x4_neg(wasm_f32x4_mul(z, z)), wasm_f32x4_splat(-88.0f));
             const v128_t inv_ln2 = wasm_f32x4_splat(1.4426950408889634f);
-            const v128_t ln2_hi = wasm_f32x4_splat(0.693359375f);
-            const v128_t ln2_lo = wasm_f32x4_splat(-2.12194440e-4f);
+            const v128_t ln2_hi = wasm_f32x4_splat(-0.693359375f);
+            const v128_t ln2_lo = wasm_f32x4_splat(2.12194440e-4f);
             const v128_t nf = wasm_f32x4_nearest(wasm_f32x4_mul(u, inv_ln2));
-            const v128_t r = wasm_f32x4_sub(wasm_f32x4_sub(u, wasm_f32x4_mul(nf, ln2_hi)), wasm_f32x4_mul(nf, ln2_lo));
-            v128_t ep = wasm_f32x4_splat(1.9875691500e-4f);
-            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(1.3981999507e-3f));
-            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(8.3334519073e-3f));
-            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(4.1665795894e-2f));
-            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(1.6666665459e-1f));
-            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, r), wasm_f32x4_splat(5.0000001201e-1f));
-            ep = wasm_f32x4_add(wasm_f32x4_mul(ep, wasm_f32x4_mul(r, r)), wasm_f32x4_add(r, c_1));
-            const v128_t ni = wasm_i32x4_trunc_sat_f32x4(nf);
+            const v128_t r = swimmable_simd::fmadd_f32x4(nf, ln2_lo, swimmable_simd::fmadd_f32x4(nf, ln2_hi, u));
+            const v128_t r2 = wasm_f32x4_mul(r, r);
+            const v128_t r4 = wasm_f32x4_mul(r2, r2);
+            const v128_t q01 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(1.6666665459e-1f), r, wasm_f32x4_splat(5.0000001201e-1f));
+            const v128_t q23 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(8.3334519073e-3f), r, wasm_f32x4_splat(4.1665795894e-2f));
+            const v128_t q45 = swimmable_simd::fmadd_f32x4(wasm_f32x4_splat(1.9875691500e-4f), r, wasm_f32x4_splat(1.3981999507e-3f));
+            const v128_t q03 = swimmable_simd::fmadd_f32x4(q23, r2, q01);
+            const v128_t ep = swimmable_simd::fmadd_f32x4(swimmable_simd::fmadd_f32x4(q45, r4, q03), r2, wasm_f32x4_add(r, c_1));
+            const v128_t ni = swimmable_simd::trunc_i32x4(nf);
             const v128_t pow2n = wasm_i32x4_shl(wasm_i32x4_add(ni, wasm_i32x4_splat(127)), 23);
             const v128_t erfc_abs = wasm_f32x4_mul(poly, wasm_f32x4_mul(ep, pow2n));
             const v128_t half_x_erfc = wasm_f32x4_mul(wasm_f32x4_mul(c_half, x), erfc_abs);
@@ -660,27 +819,29 @@ public:
             const __m256 c_1 = _mm256_set1_ps(1.0f);
             const __m256 abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
             const __m256 z = _mm256_mul_ps(_mm256_and_ps(x, abs_mask), _mm256_set1_ps(0.7071067811865475f));
-            const __m256 t = _mm256_div_ps(c_1, swimmable_simd::fmadd256_ps(_mm256_set1_ps(0.3275911f), z, c_1));
-            __m256 poly = _mm256_set1_ps(1.061405429f);
-            poly = swimmable_simd::fmadd256_ps(poly, t, _mm256_set1_ps(-1.453152027f));
-            poly = swimmable_simd::fmadd256_ps(poly, t, _mm256_set1_ps(1.421413741f));
-            poly = swimmable_simd::fmadd256_ps(poly, t, _mm256_set1_ps(-0.284496736f));
-            poly = swimmable_simd::fmadd256_ps(poly, t, _mm256_set1_ps(0.254829592f));
-            poly = _mm256_mul_ps(poly, t);
+            // 23-bit exact reciprocal via rcp + 1 Newton-Raphson step (~3x higher throughput than vdivps)
+            const __m256 d = swimmable_simd::fmadd256_ps(_mm256_set1_ps(0.3275911f), z, c_1);
+            const __m256 rcp = _mm256_rcp_ps(d);
+            const __m256 t = _mm256_mul_ps(rcp, swimmable_simd::fnmadd256_ps(d, rcp, _mm256_set1_ps(2.0f)));
+            const __m256 t2 = _mm256_mul_ps(t, t);
+            const __m256 p01 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(-0.284496736f), t, _mm256_set1_ps(0.254829592f));
+            const __m256 p23 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(-1.453152027f), t, _mm256_set1_ps(1.421413741f));
+            const __m256 p234 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(1.061405429f), t2, p23);
+            const __m256 poly = _mm256_mul_ps(t, swimmable_simd::fmadd256_ps(p234, t2, p01));
             const __m256 neg_z2 = _mm256_sub_ps(c_zero, _mm256_mul_ps(z, z));
             const __m256 u = _mm256_max_ps(neg_z2, _mm256_set1_ps(-88.0f));
             const __m256 inv_ln2 = _mm256_set1_ps(1.4426950408889634f);
-            const __m256 ln2_hi = _mm256_set1_ps(0.693359375f);
-            const __m256 ln2_lo = _mm256_set1_ps(-2.12194440e-4f);
+            const __m256 ln2_hi = _mm256_set1_ps(-0.693359375f);
+            const __m256 ln2_lo = _mm256_set1_ps(2.12194440e-4f);
             const __m256 nf = _mm256_round_ps(_mm256_mul_ps(u, inv_ln2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-            const __m256 r = _mm256_sub_ps(_mm256_sub_ps(u, _mm256_mul_ps(nf, ln2_hi)), _mm256_mul_ps(nf, ln2_lo));
-            __m256 ep = _mm256_set1_ps(1.9875691500e-4f);
-            ep = swimmable_simd::fmadd256_ps(ep, r, _mm256_set1_ps(1.3981999507e-3f));
-            ep = swimmable_simd::fmadd256_ps(ep, r, _mm256_set1_ps(8.3334519073e-3f));
-            ep = swimmable_simd::fmadd256_ps(ep, r, _mm256_set1_ps(4.1665795894e-2f));
-            ep = swimmable_simd::fmadd256_ps(ep, r, _mm256_set1_ps(1.6666665459e-1f));
-            ep = swimmable_simd::fmadd256_ps(ep, r, _mm256_set1_ps(5.0000001201e-1f));
-            ep = swimmable_simd::fmadd256_ps(ep, _mm256_mul_ps(r, r), _mm256_add_ps(r, c_1));
+            const __m256 r = swimmable_simd::fmadd256_ps(nf, ln2_lo, swimmable_simd::fmadd256_ps(nf, ln2_hi, u));
+            const __m256 r2 = _mm256_mul_ps(r, r);
+            const __m256 r4 = _mm256_mul_ps(r2, r2);
+            const __m256 q01 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(1.6666665459e-1f), r, _mm256_set1_ps(5.0000001201e-1f));
+            const __m256 q23 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(8.3334519073e-3f), r, _mm256_set1_ps(4.1665795894e-2f));
+            const __m256 q45 = swimmable_simd::fmadd256_ps(_mm256_set1_ps(1.9875691500e-4f), r, _mm256_set1_ps(1.3981999507e-3f));
+            const __m256 q03 = swimmable_simd::fmadd256_ps(q23, r2, q01);
+            const __m256 ep = swimmable_simd::fmadd256_ps(swimmable_simd::fmadd256_ps(q45, r4, q03), r2, _mm256_add_ps(r, c_1));
             const __m256i ni = _mm256_cvtps_epi32(nf);
             const __m256 pow2n = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(ni, _mm256_set1_epi32(127)), 23));
             const __m256 erfc_abs = _mm256_mul_ps(poly, _mm256_mul_ps(ep, pow2n));
@@ -712,7 +873,7 @@ public:
                 const float* r_mid = curr_row.data();
                 const float* r_bot = has_bot ? next_row.data() : nullptr;
 
-                for (int x = 0; x < S; ++x) {
+                auto eval_border_px = [&](int x) {
                     float* out = blob.row(y * S + x);
                     const float* srcs[9];
                     const float* wks[9];
@@ -735,7 +896,7 @@ public:
                     for (; c + 3 < C; c += 4) {
                         v128_t acc = wasm_v128_load(bp + c);
                         for (int k = 0; k < ntaps; ++k) {
-                            acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(srcs[k] + c), wasm_v128_load(wks[k] + c)));
+                            acc = swimmable_simd::fmadd_f32x4(wasm_v128_load(srcs[k] + c), wasm_v128_load(wks[k] + c), acc);
                         }
                         wasm_v128_store(out + c, gelu_f32x4(acc));
                     }
@@ -753,6 +914,115 @@ public:
                         for (int k = 0; k < ntaps; ++k) v += srcs[k][c] * wks[k][c];
                         out[c] = 0.5f * v * std::erfc(-0.70710678f * v);
                     }
+                };
+
+                if (has_top && has_bot && S >= 3) {
+                    eval_border_px(0);
+                    const float* w0 = wt + size_t(0) * C;
+                    const float* w1 = wt + size_t(1) * C;
+                    const float* w2 = wt + size_t(2) * C;
+                    const float* w3 = wt + size_t(3) * C;
+                    const float* w4 = wt + size_t(4) * C;
+                    const float* w5 = wt + size_t(5) * C;
+                    const float* w6 = wt + size_t(6) * C;
+                    const float* w7 = wt + size_t(7) * C;
+                    const float* w8 = wt + size_t(8) * C;
+                    for (int x = 1; x < S - 1; ++x) {
+                        float* out = blob.row(y * S + x);
+                        const size_t off_l = size_t(x - 1) * C;
+                        const size_t off_m = size_t(x) * C;
+                        const size_t off_r = size_t(x + 1) * C;
+                        const float* s0 = r_top + off_l; const float* s1 = r_top + off_m; const float* s2 = r_top + off_r;
+                        const float* s3 = r_mid + off_l; const float* s4 = r_mid + off_m; const float* s5 = r_mid + off_r;
+                        const float* s6 = r_bot + off_l; const float* s7 = r_bot + off_m; const float* s8 = r_bot + off_r;
+                        int c = 0;
+#ifdef __wasm_simd128__
+                        for (; c + 7 < C; c += 8) {
+                            v128_t a0 = wasm_v128_load(bp + c);
+                            v128_t a1 = wasm_v128_load(bp + c + 4);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s0 + c), wasm_v128_load(w0 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s0 + c + 4), wasm_v128_load(w0 + c + 4), a1);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s1 + c), wasm_v128_load(w1 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s1 + c + 4), wasm_v128_load(w1 + c + 4), a1);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s2 + c), wasm_v128_load(w2 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s2 + c + 4), wasm_v128_load(w2 + c + 4), a1);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s3 + c), wasm_v128_load(w3 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s3 + c + 4), wasm_v128_load(w3 + c + 4), a1);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s4 + c), wasm_v128_load(w4 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s4 + c + 4), wasm_v128_load(w4 + c + 4), a1);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s5 + c), wasm_v128_load(w5 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s5 + c + 4), wasm_v128_load(w5 + c + 4), a1);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s6 + c), wasm_v128_load(w6 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s6 + c + 4), wasm_v128_load(w6 + c + 4), a1);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s7 + c), wasm_v128_load(w7 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s7 + c + 4), wasm_v128_load(w7 + c + 4), a1);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s8 + c), wasm_v128_load(w8 + c), a0);
+                            a1 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s8 + c + 4), wasm_v128_load(w8 + c + 4), a1);
+                            wasm_v128_store(out + c, gelu_f32x4(a0));
+                            wasm_v128_store(out + c + 4, gelu_f32x4(a1));
+                        }
+                        for (; c + 3 < C; c += 4) {
+                            v128_t a0 = wasm_v128_load(bp + c);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s0 + c), wasm_v128_load(w0 + c), a0);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s1 + c), wasm_v128_load(w1 + c), a0);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s2 + c), wasm_v128_load(w2 + c), a0);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s3 + c), wasm_v128_load(w3 + c), a0);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s4 + c), wasm_v128_load(w4 + c), a0);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s5 + c), wasm_v128_load(w5 + c), a0);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s6 + c), wasm_v128_load(w6 + c), a0);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s7 + c), wasm_v128_load(w7 + c), a0);
+                            a0 = swimmable_simd::fmadd_f32x4(wasm_v128_load(s8 + c), wasm_v128_load(w8 + c), a0);
+                            wasm_v128_store(out + c, gelu_f32x4(a0));
+                        }
+#elif defined(__AVX2__)
+                        for (; c + 15 < C; c += 16) {
+                            __m256 a0 = _mm256_loadu_ps(bp + c);
+                            __m256 a1 = _mm256_loadu_ps(bp + c + 8);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s0 + c), _mm256_loadu_ps(w0 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s0 + c + 8), _mm256_loadu_ps(w0 + c + 8), a1);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s1 + c), _mm256_loadu_ps(w1 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s1 + c + 8), _mm256_loadu_ps(w1 + c + 8), a1);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s2 + c), _mm256_loadu_ps(w2 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s2 + c + 8), _mm256_loadu_ps(w2 + c + 8), a1);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s3 + c), _mm256_loadu_ps(w3 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s3 + c + 8), _mm256_loadu_ps(w3 + c + 8), a1);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s4 + c), _mm256_loadu_ps(w4 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s4 + c + 8), _mm256_loadu_ps(w4 + c + 8), a1);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s5 + c), _mm256_loadu_ps(w5 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s5 + c + 8), _mm256_loadu_ps(w5 + c + 8), a1);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s6 + c), _mm256_loadu_ps(w6 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s6 + c + 8), _mm256_loadu_ps(w6 + c + 8), a1);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s7 + c), _mm256_loadu_ps(w7 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s7 + c + 8), _mm256_loadu_ps(w7 + c + 8), a1);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s8 + c), _mm256_loadu_ps(w8 + c), a0);
+                            a1 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s8 + c + 8), _mm256_loadu_ps(w8 + c + 8), a1);
+                            _mm256_storeu_ps(out + c, gelu_f32x8(a0));
+                            _mm256_storeu_ps(out + c + 8, gelu_f32x8(a1));
+                        }
+                        for (; c + 7 < C; c += 8) {
+                            __m256 a0 = _mm256_loadu_ps(bp + c);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s0 + c), _mm256_loadu_ps(w0 + c), a0);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s1 + c), _mm256_loadu_ps(w1 + c), a0);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s2 + c), _mm256_loadu_ps(w2 + c), a0);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s3 + c), _mm256_loadu_ps(w3 + c), a0);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s4 + c), _mm256_loadu_ps(w4 + c), a0);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s5 + c), _mm256_loadu_ps(w5 + c), a0);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s6 + c), _mm256_loadu_ps(w6 + c), a0);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s7 + c), _mm256_loadu_ps(w7 + c), a0);
+                            a0 = swimmable_simd::fmadd256_ps(_mm256_loadu_ps(s8 + c), _mm256_loadu_ps(w8 + c), a0);
+                            _mm256_storeu_ps(out + c, gelu_f32x8(a0));
+                        }
+#endif
+                        for (; c < C; ++c) {
+                            float v = bp[c] + s0[c]*w0[c] + s1[c]*w1[c] + s2[c]*w2[c] +
+                                      s3[c]*w3[c] + s4[c]*w4[c] + s5[c]*w5[c] +
+                                      s6[c]*w6[c] + s7[c]*w7[c] + s8[c]*w8[c];
+                            out[c] = 0.5f * v * std::erfc(-0.70710678f * v);
+                        }
+                    }
+                    eval_border_px(S - 1);
+                } else {
+                    for (int x = 0; x < S; ++x) eval_border_px(x);
                 }
                 prev_row.swap(curr_row);
                 if (has_bot) curr_row.swap(next_row);
@@ -845,10 +1115,10 @@ public:
                 v128_t a3 = wasm_f32x4_splat(0.f);
                 for (int i = 0; i < K; i += 4) {
                     const v128_t vp = wasm_v128_load(patch + i);
-                    a0 = wasm_f32x4_add(a0, wasm_f32x4_mul(vp, wasm_v128_load(w0 + i)));
-                    a1 = wasm_f32x4_add(a1, wasm_f32x4_mul(vp, wasm_v128_load(w1 + i)));
-                    a2 = wasm_f32x4_add(a2, wasm_f32x4_mul(vp, wasm_v128_load(w2 + i)));
-                    a3 = wasm_f32x4_add(a3, wasm_f32x4_mul(vp, wasm_v128_load(w3 + i)));
+                    a0 = swimmable_simd::fmadd_f32x4(vp, wasm_v128_load(w0 + i), a0);
+                    a1 = swimmable_simd::fmadd_f32x4(vp, wasm_v128_load(w1 + i), a1);
+                    a2 = swimmable_simd::fmadd_f32x4(vp, wasm_v128_load(w2 + i), a2);
+                    a3 = swimmable_simd::fmadd_f32x4(vp, wasm_v128_load(w3 + i), a3);
                 }
                 auto hsum = [](v128_t v) -> float {
                     return wasm_f32x4_extract_lane(v, 0) + wasm_f32x4_extract_lane(v, 1) +
@@ -916,7 +1186,7 @@ public:
             const v128_t vinv = wasm_f32x4_splat(inv_std);
             for (; c + 3 < C; c += 4) {
                 v128_t v = wasm_f32x4_mul(wasm_f32x4_sub(wasm_v128_load(outv + c), vmean), vinv);
-                v = wasm_f32x4_add(wasm_f32x4_mul(v, wasm_v128_load(gp + c)), wasm_v128_load(btp + c));
+                v = swimmable_simd::fmadd_f32x4(v, wasm_v128_load(gp + c), wasm_v128_load(btp + c));
                 wasm_v128_store(dst + c, v);
             }
 #elif defined(__AVX2__)
@@ -1038,7 +1308,7 @@ public:
 #ifdef __wasm_simd128__
             v128_t acc = wasm_f32x4_splat(0.f);
             for (; c + 3 < C; c += 4) {
-                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(gap + c), wasm_v128_load(wm + c)));
+                acc = swimmable_simd::fmadd_f32x4(wasm_v128_load(gap + c), wasm_v128_load(wm + c), acc);
             }
             sum += wasm_f32x4_extract_lane(acc, 0) + wasm_f32x4_extract_lane(acc, 1) +
                    wasm_f32x4_extract_lane(acc, 2) + wasm_f32x4_extract_lane(acc, 3);
@@ -1064,7 +1334,7 @@ public:
 #ifdef __wasm_simd128__
             v128_t acc = wasm_f32x4_splat(0.f);
             for (; m + 3 < mid_; m += 4) {
-                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(hidden + m), wasm_v128_load(wc + m)));
+                acc = swimmable_simd::fmadd_f32x4(wasm_v128_load(hidden + m), wasm_v128_load(wc + m), acc);
             }
             sum += wasm_f32x4_extract_lane(acc, 0) + wasm_f32x4_extract_lane(acc, 1) +
                    wasm_f32x4_extract_lane(acc, 2) + wasm_f32x4_extract_lane(acc, 3);

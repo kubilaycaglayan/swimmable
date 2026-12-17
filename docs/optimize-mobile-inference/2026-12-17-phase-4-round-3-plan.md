@@ -8,8 +8,8 @@
 
 | Track | Description | Target | Status | Measured Latency Delta | RAM / Heap Delta | Parity | Commit |
 | :---: | --- | --- | :---: | --- | --- | --- | --- |
-| **Base** | Fresh Round 3 locked baseline (`da1e81d`) | Wasm + Server | `In Progress` | _measuring 3-run baseline_ | _measuring_ | _measuring_ | `da1e81d` |
-| **P23** | `mask_layers.h` Relaxed-SIMD FMA + unrolled 9-tap `ConvDW3x3GELU_HWC` + `FusedTiledDecodeHead` vertical pre-interp | Wasm MT/ST + Server | `Pending` | — | — | — | — |
+| **Base** | Fresh Round 3 locked baseline (`da1e81d`) | Wasm + Server | `Locked` | Wasm MT `268.0 ms` (med `263.6 ms`) / ST `486.3 ms` / LiveJIT `86.4 ms` (11.58 FPS); Server JPEG `122.7 ms` (best `118.3 ms`) / HEIC `203.1 ms` (best `196.4 ms`) | Wasm `86.0 / 83.2 MiB` (JIT `51.1 MiB`); Server `124.7 / 187.8 MiB` | `max Δ=0.003337`, `noWaterOk` | `da1e81d` |
+| **P23** | `mask_layers.h` Relaxed-SIMD FMA + unrolled 9-tap `ConvDW3x3GELU_HWC` + `FusedTiledDecodeHead` vertical pre-interp | Wasm MT/ST + Server | `Adopted` | Wasm MT `268.0 → 261.8 ms` (**−6.2 ms**; `seg −7.0 ms`, LiveJIT `86.4 → 82.8 ms` = **12.08 FPS**), ST `486.3 → 469.5 ms` (**−16.8 ms**); Server JPEG `122.7 → 118.3 ms` (**−4.4 ms**), HEIC `203.1 → 201.4 ms` (**−1.7 ms**) | `0 B` Wasm (`86.0/83.2 MiB`), Server `124.9/187.7 MiB` | `max Δ=0.002972`, `noWaterOk` | _committed_ |
 | **P24** | Estrin `exp_ps` + `wasm_f32x4_nearest` + `relaxed_trunc` + div-reduced `swish_sse`/`swish_avx` (`rcp+NR`) | Wasm MT/ST + Server | `Pending` | — | — | — | — |
 | **P21** | Direct L1-tiled `MultiHeadAttention` (`B=32`, no `SDPA_x86` bloat) + fix 5-head/4T imbalance (`attention_81..82`) | Wasm MT/ST + Server | `Pending` | — | — | — | — |
 | **P22** | Server zero-copy YUV420 `heif_image` + fused 6T AVX2 YUV420→`448×448` `AreaSpan` + ROI-only YUV→RGB + remove mid-req `heif_malloc_trim` | CPU Server (HEIC) | `Pending` | — | — | — | — |
@@ -23,15 +23,15 @@
 
 ## 1. Locked Starting Baseline (`da1e81d`)
 
-_Populated in Step 1 from 3 independent fresh-process runs on `da1e81d`._
+Measured from 3 independent fresh-process runs on `da1e81d` (uncontended CPU, `MALLOC_ARENA_MAX=1`):
 
 | Target & Workload | Locked Wall (3-run avg) | Key Stage Breakdown | RAM / Heap Ceiling | Parity Reference |
 | --- | ---: | --- | ---: | --- |
-| **Native Server — 12MP JPEG (`IMG_8033.jpg`, 4T)** | _TBD_ | _TBD_ | `≤ 200 MiB` RSS | Native reference (`|ΔScore| ≤ 0.01`, `100% no_water`) |
-| **Native Server — 12MP HEIC (`IMG_7792.HEIC`, 4T)** | _TBD_ | _TBD_ | `≤ 200 MiB` RSS | Native reference (`|ΔScore| ≤ 0.01`, `100% no_water`) |
-| **Wasm MT 4T (`rsimd`) — 12MP JPEG (13 imgs)** | _TBD_ | _TBD_ | `≤ 86.0 MiB` Wasm heap | `scripts/test-wasm-ncnn-parity.mjs` |
-| **Wasm ST 1T (`rsimd`) — 12MP JPEG (13 imgs)** | _TBD_ | _TBD_ | `≤ 83.2 MiB` Wasm heap | `scripts/test-wasm-ncnn-parity.mjs` |
-| **Wasm MT 4T (`rsimd`) — Live JIT 12f** | _TBD_ | _TBD_ | `≤ 51.1 MiB` Wasm heap (`≤ 180 MiB` iOS WebContent) | `|ΔScore| ≤ 0.02–0.03`, `100% no_water` |
+| **Native Server — 12MP JPEG (`IMG_8033.jpg`, 4T)** | **122.70 ms** (med 120.22 / best 118.25) | `segment_model` 45.33 ms · `decode` ~53.8 ms · `reg` ~9.5 ms · `crop` ~6.0 ms | `124.67 MiB` RSS (`≤ 200 MiB`) | `0.334142` (`|ΔScore| ≤ 0.01`) |
+| **Native Server — 12MP HEIC (`IMG_7792.HEIC`, 4T)** | **203.07 ms** (med 197.49 / best 196.37) | `segment_model` 44.57 ms · `decode` ~119.1 ms · `seg_tensor` ~19.0 ms · `reg` ~8.8 ms | `187.83 MiB` RSS (`≤ 200 MiB`) | `0.572940` (`|ΔScore| ≤ 0.01`) |
+| **Wasm MT 4T (`rsimd`) — 12MP JPEG (13 imgs)** | **268.03 ms** avg (med 263.60) | `decode` 82.9 ms · `segResize` 0.4 ms · `seg` 139.6 ms · `reg` 36.3 ms | `86.0 MiB` Wasm heap (`0 B` growth) | `max Δ=0.003337`, `noWaterOk` |
+| **Wasm ST 1T (`rsimd`) — 12MP JPEG (13 imgs)** | **486.30 ms** avg (med 487.20) | `decode` 113.6 ms · `segResize` 0.4 ms · `seg` 297.7 ms · `reg` 68.5 ms | `83.2 MiB` Wasm heap (`0 B` growth) | `max Δ=0.003337`, `noWaterOk` |
+| **Wasm MT 4T (`rsimd`) — Live JIT 12f** | **86.37 ms** (11.58 FPS) | Keyframe 179.8 ms · Tracked 39.7 ms | `51.1 MiB` Wasm heap (`≤ 180 MiB` iOS) | `|ΔScore| ≤ 0.02–0.03`, `noWaterOk` |
 
 ---
 
