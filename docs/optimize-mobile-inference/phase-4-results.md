@@ -46,11 +46,46 @@
 
 ---
 
-## 4. Updated Wasm Artifact Checksums
+## 4. Phase 4B Speedups (Tracks 4.10–4.19, Zero-RAM-Regression)
+
+3-run independent averages comparing Track 4.10 fair baseline vs Final Phase 4B (`rsimd` auto-selected on Chrome/FF/Safari 18.4+, with standard SIMD128 fallback also passing all gates):
+
+| Workload | Track 4.10 MT (4T) | Final 4B MT (`rsimd`) | Delta MT | Track 4.10 ST (1T) | Final 4B ST (`rsimd`) | Delta ST | Wasm Heap MT / ST |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Live Real Water `720×1280`** | 274.5 ms (3.64 FPS) | **243.3 ms (4.11 FPS)** | **−11.4%** | 518.7 ms (1.93 FPS) | **463.8 ms (2.16 FPS)** | **−10.6%** | 53.1 / 50.3 MiB |
+| **Live Synth `720×1280` (`no_water`)** | 209.5 ms (4.77 FPS) | **171.9 ms (5.82 FPS)** | **−17.9%** | 398.7 ms (2.51 FPS) | **368.7 ms (2.71 FPS)** | **−7.5%** | 53.1 / 50.3 MiB |
+| **HEIC Capped 640px (`IMG_7792`)** | 283.5 ms (3.53 FPS) | **236.9 ms (4.22 FPS)** | **−16.4%** | 523.2 ms (1.91 FPS) | **469.7 ms (2.13 FPS)** | **−10.2%** | 53.1 / 50.3 MiB |
+| **HEIC Full 12MP (`IMG_7792`)** | 289.8 ms (3.45 FPS) | **257.4 ms (3.89 FPS)** | **−11.2%** | 543.5 ms (1.84 FPS) | **496.6 ms (2.01 FPS)** | **−8.6%** | 97.6 / 94.9 MiB |
+| **JPEG 12MP (13 imgs)** | 423.4 ms (dec 131.6 / seg 202.1 / reg 63.4) | **357.9 ms** (dec **105.8** / seg **167.9** / reg **58.1**) | **−15.5%** | 677.5 ms (dec 130.7 / seg 390.6 / reg 107.8) | **602.5 ms** (dec **104.7** / seg **349.1** / reg **99.7**) | **−11.1%** | 88.0 / 85.3 MiB |
+| **Live JIT `448×448` (Node 1:2)** | 136.0 ms (7.35 FPS) | **117.4 ms (8.52 FPS)** | **−13.7%** | 243.4 ms (4.11 FPS) | **223.6 ms (4.47 FPS)** | **−8.1%** | 51.1 / 48.3 MiB |
+| **Live JIT (Headless Chromium)** | 172.5 ms (5.80 FPS, 1:2) | **138.3 ms (7.23 FPS)** (single-sync `rVFC` + adaptive 1:4 static) | **+24.7% FPS** | 246.5 ms (4.06 FPS, 1:2) | **204.2 ms (4.90 FPS)** | **+20.7% FPS** | 53.1 / 50.3 MiB |
+| **Max ΔScore (13 JPEGs + `IMG_7792`)** | `0.003513` | **`0.003004`** (`rsimd`) / `0.004022` (`simd`) | **Pass (`≤ 0.01`)** | `0.003513` | **`0.003004`** (`rsimd`) / `0.004022` (`simd`) | **Pass (`≤ 0.01`)** | `0 B` growth, `100%` `no_water` |
+
+**Adopted Phase 4B Tracks:**
+- **4.13:** `SRConvLN_HWC` (`native/src/mask_layers.h`, `167→137` SegFormer layers, `.bin` unchanged)
+- **4.14:** `SEBlockSwish` (`native/src/mask_layers.h`, `200→120` Regressor layers, `.bin` unchanged)
+- **4.15:** `scripts/patches/ncnn-mha-low-heads-mt.patch` (4T `qk_gemm`/`qkv_gemm` when `num_heads < opt.num_threads`)
+- **4.16:** `scripts/patches/ncnn-wasm-relaxed-simd-fma.patch` (2,238 `_mm_comp_fmadd_ps`/`fnmadd_ps` → `wasm_f32x4_relaxed_madd`/`nmadd`) + dual binaries & runtime `WebAssembly.validate` fallback (`frontend/src/lib/ncnn-worker.ts`)
+- **4.17:** `scripts/patches/jpeg-wasm-simd128.patch` (bit-for-bit exact SIMD128 `ycc_rgb_convert` + `h2v2_fancy_upsample`)
+- **4.18:** Single-sync `rVFC` + adaptive 1:2→1:4 static-scene cadence (`frontend/src/lib/ncnn-inference.ts`; A/B/C aspect-ratio benchmarked and deferred pending on-device camera test)
+
+**Rejected & Reverted Tracks:** **4.11** (`TrackingAllocator` bypass — noise/no win), **4.12** (`DecodeLogitDiff + Interp` — 0 ms gain).
+
+---
+
+## 5. Updated Artifact Checksums (Phase 4B Final)
 
 | Artifact | Size | SHA-256 |
 | --- | --- | --- |
-| `ncnn-worker-st.js` | 25 KB | `786b503cb349bc5d429d72db6dede8f6aea54160dd17b0d36e2db11b69e99e62` |
-| `ncnn-worker-st.wasm` | 2.5 MB | `9a8069b74c469c6fe55d08a7ff695b2472eddafe9ab133d2146a56dcd90c02f8` |
-| `ncnn-worker-mt.js` | 40 KB | `2b28c65e3dddd2c6884561cd1613c1d47577f3e506817584a72134b4f116ffa0` |
-| `ncnn-worker-mt.wasm` | 2.6 MB | `88fee9a032938b49c5392a917f0986b61b22c45a2bf909db237674aef2e5bf0e` |
+| `ncnn-worker-st.js` | 25 KB | `4476190e54fa8381dcd8ef5fd95f0209f757e30f0050ca4401b356b1fd0bf61c` |
+| `ncnn-worker-st.wasm` | 2.5 MB | `c03f9d5c38721ea4919505a2b423dc6e8de458ec797f2500e254734ff5ffa8b4` |
+| `ncnn-worker-st-rsimd.js` | 25 KB | `6d760c01be691b67b1c6896c704d562e3bf92be5dc61ca04974d459e0090e7de` |
+| `ncnn-worker-st-rsimd.wasm` | 2.5 MB | `0768c8508ae18d010b8b9056e457882d8d4149398bfe453a12150ef38574aece` |
+| `ncnn-worker-mt.js` | 40 KB | `d729ca7c5a2826592dbd42e29ce69ac5099d3c1f00e0714f9d41a66c1855cea7` |
+| `ncnn-worker-mt.wasm` | 2.6 MB | `70f75c283e42f121c1e22a478a9fc05425de3ef221d799842e6839f9d4f366d7` |
+| `ncnn-worker-mt-rsimd.js` | 40 KB | `785c3cbd19f3876eff98556a6cc16984d49bfe5bf860167bf717c088698c406d` |
+| `ncnn-worker-mt-rsimd.wasm` | 2.6 MB | `0589cc9b9840187490c3b0dbdb19377c3de768e8ba11342ea0e648bdf2b5b8c0` |
+| `segformer_b0_step1_448.ncnn.param` | 11 KB | `f63928da1745278619f5a8c35429e8ee95f1a6a3c42b3f2074c806990b60e928` |
+| `segformer_b0_step1_448.ncnn.bin` | 6.7 MB | `0a00a08b8888f889947a1707fa1ebeaf520132a850b8ebc7a448f764683ca54e` |
+| `regressor_fast_v2.2.ncnn.param` | 10 KB | `2d40619c5a04c58b2be24b843a0f722823f1c5fd8eea2c2d06e388848fbf723c` |
+| `regressor_fast_v2.2.ncnn.bin` | 7.7 MB | `61fad07b19d648acfc8278c2b9d02ad68ebb5b6ab9f7313ae1d1fa768d659a8b` |
