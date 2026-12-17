@@ -1,8 +1,58 @@
+diff --git a/src/layer/x86/avx_mathfun.h b/src/layer/x86/avx_mathfun.h
+index 3aaac10..53bd3e4 100644
+--- a/src/layer/x86/avx_mathfun.h
++++ b/src/layer/x86/avx_mathfun.h
+@@ -259,19 +259,7 @@ static NCNN_FORCEINLINE __m256 exp256_ps(const __m256& _x)
+     x = _mm256_max_ps(x, *(__m256*)_ps256_exp_lo);
+ 
+     /* express exp(x) as exp(g + n*log(2)) */
+-    fx = _mm256_comp_fmadd_ps(x, *(__m256*)_ps256_cephes_LOG2EF, *(__m256*)_ps256_0p5);
+-
+-    /* how to perform a floorf with SSE: just below */
+-    //imm0 = _mm256_cvttps_epi32(fx);
+-    //tmp  = _mm256_cvtepi32_ps(imm0);
+-
+-    tmp = _mm256_floor_ps(fx);
+-
+-    /* if greater, subtract 1 */
+-    //__m256 mask = _mm256_cmpgt_ps(tmp, fx);
+-    __m256 mask = _mm256_cmp_ps(tmp, fx, _CMP_GT_OS);
+-    mask = _mm256_and_ps(mask, one);
+-    fx = _mm256_sub_ps(tmp, mask);
++    fx = _mm256_round_ps(_mm256_mul_ps(x, *(__m256*)_ps256_cephes_LOG2EF), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+ 
+     // x = x - fx * exp_C1
+     x = _mm256_comp_fnmadd_ps(fx, *(__m256*)_ps256_cephes_exp_C1, x);
+@@ -279,15 +267,15 @@ static NCNN_FORCEINLINE __m256 exp256_ps(const __m256& _x)
+     x = _mm256_comp_fnmadd_ps(fx, *(__m256*)_ps256_cephes_exp_C2, x);
+ 
+     tmp = _mm256_mul_ps(x, x);
+-
+-    __m256 y = *(__m256*)_ps256_cephes_exp_p0;
+-    y = _mm256_comp_fmadd_ps(y, x, *(__m256*)_ps256_cephes_exp_p1);
+-    y = _mm256_comp_fmadd_ps(y, x, *(__m256*)_ps256_cephes_exp_p2);
+-    y = _mm256_comp_fmadd_ps(y, x, *(__m256*)_ps256_cephes_exp_p3);
+-    y = _mm256_comp_fmadd_ps(y, x, *(__m256*)_ps256_cephes_exp_p4);
+-    y = _mm256_comp_fmadd_ps(y, x, *(__m256*)_ps256_cephes_exp_p5);
+-    y = _mm256_comp_fmadd_ps(y, tmp, x);
+-    y = _mm256_add_ps(y, one);
++    __m256 x4 = _mm256_mul_ps(tmp, tmp);
++
++    // Estrin's scheme: halves critical-path FMA latency vs 6-step Horner
++    __m256 q01 = _mm256_comp_fmadd_ps(*(__m256*)_ps256_cephes_exp_p4, x, *(__m256*)_ps256_cephes_exp_p5);
++    __m256 q23 = _mm256_comp_fmadd_ps(*(__m256*)_ps256_cephes_exp_p2, x, *(__m256*)_ps256_cephes_exp_p3);
++    __m256 q45 = _mm256_comp_fmadd_ps(*(__m256*)_ps256_cephes_exp_p0, x, *(__m256*)_ps256_cephes_exp_p1);
++    __m256 y = _mm256_comp_fmadd_ps(q23, tmp, q01);
++    y = _mm256_comp_fmadd_ps(q45, x4, y);
++    y = _mm256_comp_fmadd_ps(y, tmp, _mm256_add_ps(x, one));
+ 
+     /* build 2^n */
+     imm0 = _mm256_cvttps_epi32(fx);
 diff --git a/src/layer/x86/sse_mathfun.h b/src/layer/x86/sse_mathfun.h
-index 2e092ae..fa8eeed 100644
+index 2e092ae..fc2cb37 100644
 --- a/src/layer/x86/sse_mathfun.h
 +++ b/src/layer/x86/sse_mathfun.h
-@@ -226,14 +226,22 @@ static NCNN_FORCEINLINE v4sf exp_ps(const v4sf& _x)
+@@ -226,10 +226,18 @@ static NCNN_FORCEINLINE v4sf exp_ps(const v4sf& _x)
  #endif
      v4sf one = *(v4sf*)_ps_1;
  
@@ -15,16 +65,12 @@ index 2e092ae..fa8eeed 100644
 +#endif
  
      /* express exp(x) as exp(g + n*log(2)) */
++#if defined(__wasm_simd128__)
++    fx = (__m128)wasm_f32x4_nearest((v128_t)_mm_mul_ps(x, *(v4sf*)_ps_cephes_LOG2EF));
++#else
      fx = _mm_mul_ps(x, *(v4sf*)_ps_cephes_LOG2EF);
      fx = _mm_add_ps(fx, *(v4sf*)_ps_0p5);
  
-     /* how to perform a floorf with SSE: just below */
-+#if defined(__wasm_simd128__)
-+    fx = (__m128)wasm_f32x4_floor((v128_t)fx);
-+#else
- #ifndef USE_SSE2
-     /* step 1 : cast to int */
-     tmp = _mm_movehl_ps(tmp, fx);
 @@ -249,6 +257,7 @@ static NCNN_FORCEINLINE v4sf exp_ps(const v4sf& _x)
      v4sf mask = _mm_cmpgt_ps(tmp, fx);
      mask = _mm_and_ps(mask, one);
@@ -33,11 +79,119 @@ index 2e092ae..fa8eeed 100644
  
      // x = x - fx * exp_C1
      x = _mm_comp_fnmadd_ps(fx, *(v4sf*)_ps_cephes_exp_C1, x);
+@@ -256,16 +265,15 @@ static NCNN_FORCEINLINE v4sf exp_ps(const v4sf& _x)
+     x = _mm_comp_fnmadd_ps(fx, *(v4sf*)_ps_cephes_exp_C2, x);
+ 
+     tmp = _mm_mul_ps(x, x);
++    v4sf x4 = _mm_mul_ps(tmp, tmp);
+ 
+-    v4sf y = *(v4sf*)_ps_cephes_exp_p0;
+-    y = _mm_comp_fmadd_ps(y, x, *(v4sf*)_ps_cephes_exp_p1);
+-    y = _mm_comp_fmadd_ps(y, x, *(v4sf*)_ps_cephes_exp_p2);
+-    y = _mm_comp_fmadd_ps(y, x, *(v4sf*)_ps_cephes_exp_p3);
+-    y = _mm_comp_fmadd_ps(y, x, *(v4sf*)_ps_cephes_exp_p4);
+-    y = _mm_comp_fmadd_ps(y, x, *(v4sf*)_ps_cephes_exp_p5);
+-    y = _mm_comp_fmadd_ps(y, tmp, x);
+-
+-    y = _mm_add_ps(y, one);
++    // Estrin's scheme: halves critical-path FMA latency vs 6-step Horner
++    v4sf q01 = _mm_comp_fmadd_ps(*(v4sf*)_ps_cephes_exp_p4, x, *(v4sf*)_ps_cephes_exp_p5);
++    v4sf q23 = _mm_comp_fmadd_ps(*(v4sf*)_ps_cephes_exp_p2, x, *(v4sf*)_ps_cephes_exp_p3);
++    v4sf q45 = _mm_comp_fmadd_ps(*(v4sf*)_ps_cephes_exp_p0, x, *(v4sf*)_ps_cephes_exp_p1);
++    v4sf y = _mm_comp_fmadd_ps(q23, tmp, q01);
++    y = _mm_comp_fmadd_ps(q45, x4, y);
++    y = _mm_comp_fmadd_ps(y, tmp, _mm_add_ps(x, one));
+ 
+     /* build 2^n */
+ #ifndef USE_SSE2
+@@ -280,8 +288,12 @@ static NCNN_FORCEINLINE v4sf exp_ps(const v4sf& _x)
+     v4sf pow2n;
+     COPY_MM_TO_XMM(mm0, mm1, pow2n);
+     _mm_empty();
++#else
++#if defined(__wasm_relaxed_simd__)
++    emm0 = (__m128i)wasm_i32x4_relaxed_trunc_f32x4((v128_t)fx);
+ #else
+     emm0 = _mm_cvttps_epi32(fx);
++#endif
+     emm0 = _mm_add_epi32(emm0, *(v4si*)_pi32_0x7f);
+     emm0 = _mm_slli_epi32(emm0, 23);
+     v4sf pow2n = _mm_castsi128_ps(emm0);
+diff --git a/src/layer/x86/x86_activation.h b/src/layer/x86/x86_activation.h
+index 1a56a5c..a8e324a 100644
+--- a/src/layer/x86/x86_activation.h
++++ b/src/layer/x86/x86_activation.h
+@@ -32,7 +32,8 @@ static NCNN_FORCEINLINE __m128 mish_sse(__m128 inputs)
+ 
+ static NCNN_FORCEINLINE __m128 swish_sse(__m128 inputs)
+ {
+-    return _mm_mul_ps(inputs, sigmoid_sse(inputs));
++    const __m128 one = _mm_set1_ps(1.0f);
++    return _mm_div_ps(inputs, _mm_add_ps(one, exp_ps(_mm_sub_ps(_mm_setzero_ps(), inputs))));
+ }
+ 
+ static NCNN_FORCEINLINE __m128 hardswish_sse(__m128 inputs, __m128 a, __m128 b)
+@@ -111,6 +112,10 @@ static NCNN_FORCEINLINE __m128 activation_sse(__m128 _v, int activation_type, co
+         __m128 _b = _mm_set1_ps(activation_params[1]);
+         return hardswish_sse(_v, _a, _b);
+     }
++    case 7:
++    {
++        return swish_sse(_v);
++    }
+     }
+ 
+     return _v;
+@@ -144,7 +149,11 @@ static NCNN_FORCEINLINE __m256 mish_avx(__m256 inputs)
+ 
+ static NCNN_FORCEINLINE __m256 swish_avx(__m256 inputs)
+ {
+-    return _mm256_mul_ps(inputs, sigmoid_avx(inputs));
++    const __m256 one = _mm256_set1_ps(1.0f);
++    const __m256 denom = _mm256_add_ps(one, exp256_ps(_mm256_sub_ps(_mm256_setzero_ps(), inputs)));
++    const __m256 rcp = _mm256_rcp_ps(denom);
++    const __m256 inv = _mm256_mul_ps(rcp, _mm256_comp_fnmadd_ps(denom, rcp, _mm256_set1_ps(2.0f)));
++    return _mm256_mul_ps(inputs, inv);
+ }
+ 
+ static NCNN_FORCEINLINE __m256 hardswish_avx(__m256 inputs, __m256 a, __m256 b)
+@@ -223,6 +232,10 @@ static NCNN_FORCEINLINE __m256 activation_avx(__m256 _v, int activation_type, co
+         __m256 _b = _mm256_set1_ps(activation_params[1]);
+         return hardswish_avx(_v, _a, _b);
+     }
++    case 7:
++    {
++        return swish_avx(_v);
++    }
+     }
+ 
+     return _v;
+@@ -329,6 +342,10 @@ static NCNN_FORCEINLINE __m512 activation_avx512(__m512 _v, int activation_type,
+         __m512 _b = _mm512_set1_ps(activation_params[1]);
+         return hardswish_avx512(_v, _a, _b);
+     }
++    case 7:
++    {
++        return swish_avx512(_v);
++    }
+     }
+ 
+     return _v;
 diff --git a/src/layer/x86/x86_usability.h b/src/layer/x86/x86_usability.h
-index f487133..b5ba38b 100644
+index f487133..f135a75 100644
 --- a/src/layer/x86/x86_usability.h
 +++ b/src/layer/x86/x86_usability.h
-@@ -440,6 +440,9 @@ static NCNN_FORCEINLINE __m128 _mm_comp_bcstnebf16_ps(const unsigned short* ptr)
+@@ -5,6 +5,9 @@
+ #define X86_USABILITY_H
+ 
+ #include <stdint.h>
++#if defined(__wasm_relaxed_simd__)
++#include <wasm_simd128.h>
++#endif
+ #if __SSE2__
+ #include <emmintrin.h>
+ #if __SSSE3__
+@@ -440,6 +443,9 @@ static NCNN_FORCEINLINE __m128 _mm_comp_bcstnebf16_ps(const unsigned short* ptr)
  #endif
  }
  
@@ -47,7 +201,7 @@ index f487133..b5ba38b 100644
  static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v)
  {
  #if __AVX512BF16__
-@@ -452,6 +455,8 @@ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v)
+@@ -452,6 +458,8 @@ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v)
  #if __SSE4_1__
      _a = _mm_srli_epi32(_a, 16);
      __m128i _v = _mm_packus_epi32(_a, _mm_setzero_si128());
@@ -56,7 +210,7 @@ index f487133..b5ba38b 100644
  #else
      _a = _mm_shufflelo_epi16(_a, _MM_SHUFFLE(2, 0, 3, 1));
      _a = _mm_shufflehi_epi16(_a, _MM_SHUFFLE(2, 0, 3, 1));
-@@ -480,6 +485,8 @@ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v0, const __m128&
+@@ -480,6 +488,8 @@ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v0, const __m128&
      _a = _mm_srli_epi32(_a, 16);
      _b = _mm_srli_epi32(_b, 16);
      __m128i _v = _mm_packus_epi32(_a, _b);
@@ -65,3 +219,25 @@ index f487133..b5ba38b 100644
  #else
      _a = _mm_shufflelo_epi16(_a, _MM_SHUFFLE(2, 0, 3, 1));
      _b = _mm_shufflelo_epi16(_b, _MM_SHUFFLE(2, 0, 3, 1));
+@@ -493,7 +503,9 @@ static NCNN_FORCEINLINE __m128i float2bfloat_sse(const __m128& v0, const __m128&
+ 
+ static NCNN_FORCEINLINE __m128 _mm_comp_fmadd_ps(const __m128& _a, const __m128& _b, const __m128& _c)
+ {
+-#if __FMA__
++#if defined(__wasm_relaxed_simd__)
++    return (__m128)wasm_f32x4_relaxed_madd((v128_t)_a, (v128_t)_b, (v128_t)_c);
++#elif __FMA__
+     return _mm_fmadd_ps(_a, _b, _c);
+ #elif __FMA4__
+     return _mm_macc_ps(_a, _b, _c);
+@@ -505,7 +517,9 @@ static NCNN_FORCEINLINE __m128 _mm_comp_fmadd_ps(const __m128& _a, const __m128&
+ static NCNN_FORCEINLINE __m128 _mm_comp_fnmadd_ps(const __m128& _a, const __m128& _b, const __m128& _c)
+ {
+     // return -a * b + c
+-#if __FMA__
++#if defined(__wasm_relaxed_simd__)
++    return (__m128)wasm_f32x4_relaxed_nmadd((v128_t)_a, (v128_t)_b, (v128_t)_c);
++#elif __FMA__
+     return _mm_fnmadd_ps(_a, _b, _c);
+ #elif __FMA4__
+     return _mm_nmacc_ps(_a, _b, _c);
