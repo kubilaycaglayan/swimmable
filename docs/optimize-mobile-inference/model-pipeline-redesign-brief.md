@@ -96,3 +96,13 @@ Deliver the following artifacts to `swimmable` for Phase C benchmarking:
 
 1. **Start with Option A (`320×320` `MobileOne-S0` multi-task) first?** Recommended as a 1-week experiment; fall back to Option B only if distant-wave accuracy lags the teacher.
 2. **Diagnostic mask resolution:** Confirm whether a `32×32`–`40×40` upsampled soft mask (Option A) is sufficient for `/admin` diagnostics, or if a sharp high-res mask (Option B) is required.
+
+---
+
+## 7. Round 2 Runtime Ceiling Reference (2026-12-17, Post-P11..P19)
+
+After Round 2 runtime optimizations (`P11`, `P12`, `P14a–c`, `P15a–b`, `P16`, `P17a`, `P19a–b`), the current two-stage `SegFormer-B0 + EfficientNet-B0` pipeline sits at:
+- **Wasm `rsimd` MT 4T:** 12MP JPEG `266.2 ms` (`86.0 MiB` heap; `decode 81.9 ms`, `seg 138 ms`, `reg 36.4 ms`), Live JIT `~82–88 ms` (`11.4–12.1 FPS`, `51.1 MiB` heap).
+- **Wasm `rsimd` ST 1T:** 12MP JPEG `488 ms` (`83.2 MiB` heap), Live JIT `174 ms` (`48.3 MiB` heap).
+- **Native CPU Server (4T AVX2):** 12MP JPEG `118.95 ms` (`126.1 MiB` RSS), 12MP HEIC `203.95 ms` (`189.3 MiB` RSS).
+- Further 3–10× latency reductions and 50–70% RAM reductions now strictly require the single-backbone CNN redesign specified above (especially training with `1/2`-DCT JPEG decode augmentation to cut the remaining `81.9 ms` Wasm / `52 ms` Server JPEG decode cost).

@@ -34,6 +34,12 @@ The indices start at 100 and compound the available JPEG A/B ratios. Each new va
 | 2026-12-17 | 4.16 `ecf643d` | 404.1 → 381.5 (-5.6%) | 57.02 | — | 20.83 | Speed · JPEG 404.1 → 381.5 ms on the Relaxed SIMD build. |
 | 2026-12-17 | 4.17 `e7954c6` | 381.5 → 357.9 (-6.2%) | 53.49 | — | 20.83 | Speed · JPEG 381.5 → 357.9 ms, including decode 132.0 → 105.8 ms. |
 | 2026-12-17 | 4.18 `8c83780` | — | 53.49 | — | 20.83 | Speed · headless Chromium live 172.5 → 138.3 ms (5.80 → 7.23 FPS) across the Phase 4B baseline and final builds. Scheduler-only gain is not isolated by that comparison. Final JPEG rerun: 354.7 ms and 88.0 MiB. |
+| 2026-12-17 | Round 2 P11 (`32edbfe`) | 313.1 → 311.0 (-0.7%) | 53.13 | 88.0 → 88.0 (0.0%) | 20.83 | Speed · FP32-only `ncnn` 64-bit wide SSE2 microkernels on Wasm32 (`ST 572.9 → 565.4 ms`, HEIC-640 `229.9 → 213.1 ms`, Live `164.0 → 154.2 ms`). |
+| 2026-12-17 | Round 2 P12 (`e4c43c6`) | 311.0 → 283.4 (-8.9%) | 48.42 | 88.0 → 88.0 (0.0%) | 20.83 | Speed · Native Wasm SIMD128 `float2bfloat_sse` + `wasm_f32x4_floor` + relaxed `min/max` in `exp_ps`. Live JIT `104.2 → 82.5 ms` (12.12 FPS), ST `565.4 → 487.9 ms`. |
+| 2026-12-17 | Round 2 P15a–b & P14a–c (`d6fe4ed`..`c26cf41`) | — | 48.42 | — | 20.83 | Native Server · JPEG `130.3 → 118.95 ms` (`126.1 MiB` RSS); HEIC `269.8 → 194.3 ms` (**-28.0%**) and RSS `205.8 → 187.4 MiB` (**-18.5 MiB**). |
+| 2026-12-17 | Round 2 P16 (`d30aa35`) | 283.4 → 266.2 (-6.1%) | 45.48 | 88.0 → 86.0 (-2.3%) | 20.36 | RAM + speed · Wasm MT pipelined 32-row JPEG decode + OpenMP worker AreaSpan resize (`segResize 11.5 → 0.4 ms`, heap **-2.0 MiB**). |
+| 2026-12-17 | Round 2 P17a (`265756c`) | 266.2 → 265.6 (-0.2%) | 45.38 | 86.0 → 86.0 (0.0%) | 20.36 | Speed · 64-bit `bit_buf` in `libjpeg-turbo` `jdhuff.h` on `wasm32` (`decode 82.8 → 81.9 ms`). Final full rerun: MT `265.6 ms` (`86.0 MiB`), Live JIT `85.0 ms` (11.76 FPS), ST `487.4 ms` (`83.2 MiB`). |
+| 2026-12-17 | Round 2 P19a–b (`04351a9`) | — | 45.38 | — | 20.36 | iOS Safari PWA · Default iOS/iPadOS to `2T` P-core mode (`?wasm_threads=` override) + zero-alloc `VideoFrame.copyTo(sendBytes)` live capture. |
 
 ### Recovered end-to-end comparison
 

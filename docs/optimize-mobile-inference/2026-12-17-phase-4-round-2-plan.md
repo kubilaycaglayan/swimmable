@@ -23,10 +23,10 @@
 | **P17b** | Fixture `RST0–RST7` marker audit | Wasm JPEG | `Audited (Skipped)` | 6/13 fixtures have `DRI=252` (iPhone originals), 7/13 have `DRI=None` (`hf-sea-wave-photos` + sample); parallel RST decode skipped | `0 B` | n/a | docs-only |
 | **P17c** | Isolated Rust `zune-jpeg` Wasm SIMD128 prototype | Wasm JPEG | `Rejected` | `zune-jpeg 0.4.21` pure decode `130.2 ms` avg vs our `libjpeg-turbo` `81.9 ms` MT / `113.1 ms` ST (**1.59× slower**) | `38.6 MiB` standalone | not integrated | scratch-only |
 | **P18** | `-fno-exceptions` + explicit `wasm-opt -O3` | Wasm MT + ST | `Rejected (No-op)` | Binaryen metrics: EH is only `0.08%` (`536 Try / 1.06M` ops, 0% in `libncnn.a`/`libjpeg.a`); `em++ -O3` already converges `wasm-opt -O3` (`+42 B`) | `0 B` | n/a | audit-only |
-| **P19a** | `simpleomp` dynamic work-stealing + `2T` iOS mode | Wasm / iOS PWA | `Adopted (2T iOS)` | `1T=464.4`, `2T=321.9`, `4T=267.8 ms` (`rsimd` MT); iOS Safari defaults to `2T` (2 P-cores, `?wasm_threads=` override); LLVM static-schedule audit logged | `0 B` (`86.0 MiB`) | bit-exact (`0.334397`) | pending |
-| **P19b** | `VideoFrame.copyTo(reusableBuffer)` in Worker | iOS PWA / Live | `Adopted` | Zero-alloc `VideoFrame(ctx.canvas).copyTo(sendBytes, {format:"RGBA"})` with `getImageData` fallback; `tsc`+`18 vitest`+`vite build` green | Eliminates 802 KB/frame GC alloc | verified via unit tests | pending |
-| **P20a** | Opt-in host HW offload (VA-API HEIC / Vulkan) | Native Server (opt-in) | `Pending` | — | — | — | — |
-| **P10** | Next-gen CNN redesign handoff spec sync | External training repo | `Pending` | — | — | — | — |
+| **P19a** | `simpleomp` dynamic work-stealing + `2T` iOS mode | Wasm / iOS PWA | `Adopted (2T iOS)` | `1T=464.4`, `2T=321.9`, `4T=267.8 ms` (`rsimd` MT); iOS Safari defaults to `2T` (2 P-cores, `?wasm_threads=` override); LLVM static-schedule audit logged | `0 B` (`86.0 MiB`) | bit-exact (`0.334397`) | `04351a9` |
+| **P19b** | `VideoFrame.copyTo(reusableBuffer)` in Worker | iOS PWA / Live | `Adopted` | Zero-alloc `VideoFrame(ctx.canvas).copyTo(sendBytes, {format:"RGBA"})` with `getImageData` fallback; `tsc`+`18 vitest`+`vite build` green | Eliminates 802 KB/frame GC alloc | verified via unit tests | `04351a9` |
+| **P20a** | Opt-in host HW offload (VA-API HEIC / Vulkan) | Native Server (opt-in) | `Blocked (Host Perm)` | `/dev/dri/renderD128` (`root:render`) inaccessible to `ubuntu` (in `video`, not `render`); P14c CPU already matches CPU `ffmpeg` (`98.2` vs `98.0 ms`) at `-52 MiB` RSS | n/a | n/a | audit-only |
+| **P10** | Next-gen CNN redesign handoff spec sync | External training repo | `Synced` | Updated `model-pipeline-redesign-brief.md` Section 7 with final Round 2 Wasm & Server ceilings | n/a | n/a | pending |
 
 ---
 
