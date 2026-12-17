@@ -35,7 +35,12 @@ static Image decode_heif_impl(const std::string& path) {
     const bool avif=mime=="image/avif" || mime=="image/avif-sequence";
     const char* selected=avif ? "dav1d" : "libde265";
     // Parallelize independent HEIF grid tiles; leave the untested AVIF path unchanged.
-    heif_context_set_max_decoding_threads(context.get(),avif ? 0 : 8);
+    int heif_threads = 6;
+    if (const char* env_t = std::getenv("SWIMMABLE_HEIF_THREADS")) {
+        int parsed = std::atoi(env_t);
+        if (parsed > 0 && parsed <= 32) heif_threads = parsed;
+    }
+    heif_context_set_max_decoding_threads(context.get(),avif ? 0 : heif_threads);
     options->decoder_id=std::getenv("SWIMMABLE_HEIF_DECODER") ? std::getenv("SWIMMABLE_HEIF_DECODER") : selected;
     { SWIM_PROFILE("heif_decode_pixels"); error=heif_decode_image(handle.get(),&raw_image,heif_colorspace_RGB,heif_chroma_interleaved_RGB,options.get()); }
     if(error.code!=heif_error_Ok)throw std::runtime_error(std::string("heif_decode_failed: ")+error.message);
