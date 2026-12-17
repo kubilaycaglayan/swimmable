@@ -1,0 +1,108 @@
+diff --git a/src/layer/convolution.cpp b/src/layer/convolution.cpp
+index 25c6cfc..96e3b07 100644
+--- a/src/layer/convolution.cpp
++++ b/src/layer/convolution.cpp
+@@ -47,7 +47,7 @@ int Convolution::load_param(const ParamDict& pd)
+     if ((activation_params.dims != 0 || activation_params.w != 0 || activation_params.data) && (activation_params.dims != 1 || activation_params.w < 0 || activation_params.elempack != 1 || activation_params.elemsize != 4u || (activation_params.w > 0 && !activation_params.data)))
+         return -1;
+ 
+-    if (activation_type < 0 || activation_type > 6)
++    if (activation_type < 0 || activation_type > 7)
+         return -1;
+ 
+     if ((activation_type == 2 && activation_params.w < 1) || ((activation_type == 3 || activation_type == 6) && activation_params.w < 2))
+diff --git a/src/layer/convolutiondepthwise.cpp b/src/layer/convolutiondepthwise.cpp
+index 74b0e58..a2ff144 100644
+--- a/src/layer/convolutiondepthwise.cpp
++++ b/src/layer/convolutiondepthwise.cpp
+@@ -54,7 +54,7 @@ int ConvolutionDepthWise::load_param(const ParamDict& pd)
+     if (group <= 0)
+         return -1;
+ 
+-    if (activation_type < 0 || activation_type > 6)
++    if (activation_type < 0 || activation_type > 7)
+         return -1;
+ 
+     if ((activation_type == 2 && activation_params.w < 1) || ((activation_type == 3 || activation_type == 6) && activation_params.w < 2))
+diff --git a/src/layer/fused_activation.h b/src/layer/fused_activation.h
+index c1d6647..358af8c 100644
+--- a/src/layer/fused_activation.h
++++ b/src/layer/fused_activation.h
+@@ -58,6 +58,13 @@ static NCNN_FORCEINLINE float activation_ss(float v, int activation_type, const
+             v = v * (v * alpha + beta);
+         break;
+     }
++    case 7:
++    {
++        float x = std::min(v, 88.3762626647949f);
++        x = std::max(x, -88.3762626647949f);
++        v = v / (1.f + expf(-x));
++        break;
++    }
+     }
+ 
+     return v;
+@@ -116,6 +123,13 @@ static ncnn::Layer* create_activation_layer(int activation_type, const ncnn::Mat
+ 
+         activation->load_param(pd);
+     }
++    else if (activation_type == 7)
++    {
++        activation = ncnn::create_layer_cpu(ncnn::LayerType::Swish);
++
++        ncnn::ParamDict pd;
++        activation->load_param(pd);
++    }
+ 
+     if (activation)
+     {
+diff --git a/src/layer/innerproduct.cpp b/src/layer/innerproduct.cpp
+index 190c55d..fa8fed6 100644
+--- a/src/layer/innerproduct.cpp
++++ b/src/layer/innerproduct.cpp
+@@ -32,7 +32,7 @@ int InnerProduct::load_param(const ParamDict& pd)
+     if ((activation_params.dims != 0 || activation_params.w != 0 || activation_params.data) && (activation_params.dims != 1 || activation_params.w < 0 || activation_params.elempack != 1 || activation_params.elemsize != 4u || (activation_params.w > 0 && !activation_params.data)))
+         return -1;
+ 
+-    if (activation_type < 0 || activation_type > 6)
++    if (activation_type < 0 || activation_type > 7)
+         return -1;
+ 
+     if ((activation_type == 2 && activation_params.w < 1) || ((activation_type == 3 || activation_type == 6) && activation_params.w < 2))
+diff --git a/src/layer/x86/x86_activation.h b/src/layer/x86/x86_activation.h
+index 1a56a5c..bb7506b 100644
+--- a/src/layer/x86/x86_activation.h
++++ b/src/layer/x86/x86_activation.h
+@@ -111,6 +111,10 @@ static NCNN_FORCEINLINE __m128 activation_sse(__m128 _v, int activation_type, co
+         __m128 _b = _mm_set1_ps(activation_params[1]);
+         return hardswish_sse(_v, _a, _b);
+     }
++    case 7:
++    {
++        return swish_sse(_v);
++    }
+     }
+ 
+     return _v;
+@@ -223,6 +227,10 @@ static NCNN_FORCEINLINE __m256 activation_avx(__m256 _v, int activation_type, co
+         __m256 _b = _mm256_set1_ps(activation_params[1]);
+         return hardswish_avx(_v, _a, _b);
+     }
++    case 7:
++    {
++        return swish_avx(_v);
++    }
+     }
+ 
+     return _v;
+@@ -329,6 +337,10 @@ static NCNN_FORCEINLINE __m512 activation_avx512(__m512 _v, int activation_type,
+         __m512 _b = _mm512_set1_ps(activation_params[1]);
+         return hardswish_avx512(_v, _a, _b);
+     }
++    case 7:
++    {
++        return swish_avx512(_v);
++    }
+     }
+ 
+     return _v;

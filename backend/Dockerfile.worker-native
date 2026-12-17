@@ -5,9 +5,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /build
 ARG SWIMMABLE_ENABLE_AVX2=ON
 COPY scripts/patches/ncnn-mha-low-heads-mt.patch /build/patches/ncnn-mha-low-heads-mt.patch
+COPY scripts/patches/ncnn-fused-swish.patch /build/patches/ncnn-fused-swish.patch
 RUN git clone https://github.com/Tencent/ncnn.git ncnn && \
     git -C ncnn checkout --detach 71c7b46a62f3ab6705ac3c8abc2a1aa9030812eb && \
     git -C ncnn apply /build/patches/ncnn-mha-low-heads-mt.patch && \
+    git -C ncnn apply /build/patches/ncnn-fused-swish.patch && \
     cmake -S ncnn -B ncnn-build -DCMAKE_BUILD_TYPE=Release -DNCNN_VULKAN=OFF \
       -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF \
       -DNCNN_BUILD_TESTS=OFF && cmake --build ncnn-build -j 4 && \
