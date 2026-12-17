@@ -19,9 +19,9 @@
 | **P14c** | Server `heif_chroma_420` + 6T parallel YUV→RGB | Native Server | `Adopted` | Server HEIC `243.3 → 203.95 ms` (**`-39.4 ms / -16.2%`**, best `197.2 ms`; `decode 162.8 → 122.2 ms`) | `189.3 MiB` (`-16.5 MiB` vs base) | `6-HEIC max Δ=0.003847` | `c26cf41` |
 | **P14d** | Server `SWIMMABLE_HEIF_DECODER=ffmpeg` re-test | Native Server | `Rejected` | Server HEIC `243.5 → 239.8 ms` (`-3.7 ms`) | `+53.1 MiB` (`241.7 MiB > 200 MiB` cap, FAIL) | bit-exact (`0.298964`) | env-only |
 | **P16** | Wasm MT pipelined 32-row tile `decode_jpeg` + worker `AreaSpan` | Wasm MT | `Adopted` | MT JPEG `283.4 → 266.2 ms` (**`-17.2 ms / -6.1%`**, med `263.3 ms`; `decode 87.6→82.8`, `segResize 11.5→0.4 ms`) | **`-2.0 MiB`** (`88.0 → 86.0 MiB`) | `max Δ=0.003337`, `noWaterOk` | `d30aa35` |
-| **P17a** | Wasm JPEG 64-bit `bit_buf` on `wasm32` | Wasm MT + ST | `Adopted` | MT decode `82.8 → 81.9 ms` (`-0.9 ms`, total `266.2 ms` / best `263.9 ms`); ST decode `113.3 → 113.1 ms` | `0 B` (`86.0/83.2 MiB`) | bit-exact (`max Δ=0.003337`) | pending |
-| **P17b** | Fixture `RST0–RST7` marker audit | Wasm JPEG | `Pending` | — | — | — | — |
-| **P17c** | Isolated Rust `zune-jpeg` Wasm SIMD128 prototype | Wasm JPEG | `Pending` | — | — | — | — |
+| **P17a** | Wasm JPEG 64-bit `bit_buf` on `wasm32` | Wasm MT + ST | `Adopted` | MT decode `82.8 → 81.9 ms` (`-0.9 ms`, total `266.2 ms` / best `263.9 ms`); ST decode `113.3 → 113.1 ms` | `0 B` (`86.0/83.2 MiB`) | bit-exact (`max Δ=0.003337`) | `265756c` |
+| **P17b** | Fixture `RST0–RST7` marker audit | Wasm JPEG | `Audited (Skipped)` | 6/13 fixtures have `DRI=252` (iPhone originals), 7/13 have `DRI=None` (`hf-sea-wave-photos` + sample); parallel RST decode skipped | `0 B` | n/a | docs-only |
+| **P17c** | Isolated Rust `zune-jpeg` Wasm SIMD128 prototype | Wasm JPEG | `Rejected` | `zune-jpeg 0.4.21` pure decode `130.2 ms` avg vs our `libjpeg-turbo` `81.9 ms` MT / `113.1 ms` ST (**1.59× slower**) | `38.6 MiB` standalone | not integrated | scratch-only |
 | **P18** | `-fno-exceptions` + explicit `wasm-opt -O3` | Wasm MT + ST | `Pending` | — | — | — | — |
 | **P19a** | `simpleomp` dynamic work-stealing + `2T` iOS mode | Wasm / iOS PWA | `Pending` | — | — | — | — |
 | **P19b** | `VideoFrame.copyTo(reusableBuffer)` in Worker | iOS PWA / Live | `Pending` | — | — | — | — |
