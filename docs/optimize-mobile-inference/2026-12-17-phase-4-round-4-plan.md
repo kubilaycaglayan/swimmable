@@ -1,0 +1,59 @@
+# Phase 4 Round 4 Plan — Post-P21..P29 Latency Reduction (Isolated A/B, Zero-RAM-Regression)
+
+**Goal:** Execute and measure every Round 4 latency optimization (`P30`–`P38`) from [2026-12-17-latency-research-round4-report.md](2026-12-17-latency-research-round4-report.md) **one track at a time in isolation** on both the **Wasm / iOS Safari PWA** (`MT 4T` + `ST 1T`, `rsimd` + standard `simd128`) and the **Native CPU Server** (`swimmable-server`, `i7-8750H`, 4T, `MALLOC_ARENA_MAX=1`), preserving **zero RAM regression** and **strict prediction parity**.
+
+---
+
+## 0. Live Track Status Ledger (Adopted / Rejected)
+
+| Track | Description | Target | Status | Measured Latency Delta | RAM / Heap Delta | Parity | Commit |
+| :---: | --- | --- | :---: | --- | --- | --- | --- |
+| **Base** | Fresh Round 4 locked baseline (`74785a7`) | Wasm + Server | `Locked` | Wasm MT `214.0 ms` (med `226.8 ms`) / ST `394.2 ms` / LiveJIT `66.3 ms` (15.08 FPS); Server non-DRI JPEG `119.7 ms` (med `114.0 ms`) / DRI JPEG `91.1 ms` / HEIC `189.1 ms` (med `188.3 ms`) | Wasm `83.7 / 80.9 MiB` (JIT `48.0 MiB`); Server `113.0 / 113.4 / 178.6 MiB` | `max Δ=0.003451`, `noWaterOk` | `74785a7` |
+| **P30** | Server HEIC `ignore_transformations=1` + on-the-fly `irot` mapping + AVX2 `crop_yuv_roi_to_rgb` + deferred `heif_release_decoder` | CPU Server (HEIC) | `Pending` | — | — | — | — |
+| **P32** | Fix `ncnn` Wasm `get_cpu_level2_cachesize()` (`64 KB → 256 KB` / `512 KB` A/B) | Wasm MT/ST (All) | `Pending` | — | — | — | — |
+| **P36** | `crop_selector.cpp` redundant `lt` removal + precompute + early pruning | Wasm + Server | `Pending` | — | — | — | — |
+| **P33** | L1-packed contiguous `Q_tile` (`2 KB`) + wider blocking in P21 `MultiHeadAttention_x86` | Wasm + Server (Seg) | `Pending` | — | — | — | — |
+| **P31** | Strip-tiled fused `MixFFN_HWC` (`Gemm_up + ConvDW3x3GELU + Gemm_down + ResidualAdd`) | Wasm + Server (Seg) | `Pending` | — | — | — | — |
+| **P34** | Weight-only FP16/BF16 storage (`F16C` / Wasm shift) inside `MixFFN_HWC` / `Gemm` | Wasm + Server (Seg) | `Pending` | — | — | — | — |
+| **P37** | Strip-tiled `conv_85 + convdw_151` fusion in Regressor-v2.2 | Wasm + Server (Reg) | `Pending` | — | — | — | — |
+| **P35** | Server `libjpeg-turbo 3.1.0` upgrade + `HUFF_LOOKAHEAD=10` A/B on non-DRI JPEGs | Server + Wasm (JPEG) | `Pending` | — | — | — | — |
+| **P38** | iOS Safari dynamic `PTHREAD_POOL_SIZE` (`2T` iOS / `4T` desktop) + atomic tile work-stealing | iOS Safari PWA | `Pending` | — | — | — | — |
+
+---
+
+## 1. Locked Starting Baseline (`74785a7`)
+
+Measured from 3 independent fresh-process runs on `74785a7` (uncontended CPU, `MALLOC_ARENA_MAX=1`):
+
+| Target & Workload | Locked Wall (3-run avg) | Key Stage Breakdown | RAM / Heap Ceiling | Parity Reference |
+| --- | ---: | --- | ---: | --- |
+| **Native Server — 12MP Non-DRI JPEG (`IMG_8033.jpg`, 4T)** | **119.73 ms** (med `114.01` / best `112.46`) | `decode` 51.5 ms · `seg` 40.6 ms · `reg` 9.8 ms · `crop_select` 1.7 ms · `lanczos` 4.2 ms | `113.0 MiB` RSS (`≤ 200 MiB`) | `|ΔScore| ≤ 0.01` |
+| **Native Server — 12MP iPhone DRI JPEG (`DRI=252`, 4T)** | **91.10 ms** (med `90.76` / best `89.70`) | `decode` 30.1 ms · `seg` 41.1 ms · `reg` 10.1 ms · `crop_select` 1.8 ms · `lanczos` 4.2 ms | `113.4 MiB` RSS (`≤ 200 MiB`) | `|ΔScore| ≤ 0.01` |
+| **Native Server — 12MP HEIC (`IMG_7792.HEIC`, 4T)** | **189.13 ms** (med `188.32` / best `185.03`) | `heif_decode_pixels` 91.3 ms · `heif_yuv_to_seg448` 4.8 ms · `heif_release` 4.3 ms · `seg` 42.1 ms · `crop_select` 2.3 ms · `crop_yuv_roi_to_rgb` 8.0 ms · `reg` 9.6 ms | `178.6 MiB` RSS (`≤ 200 MiB`) | `|ΔScore| ≤ 0.01` |
+| **Wasm MT 4T (`rsimd`) — 12MP JPEG (13 imgs)** | **214.0 ms** avg (med `226.8`) | `decode` 68.5 ms · `segResize` 0.4 ms · `seg` 109.0 ms · `reg` 26.3 ms | `83.7 MiB` Wasm heap (`0 B` growth) | `max Δ=0.003451`, `noWaterOk` |
+| **Wasm ST 1T (`rsimd`) — 12MP JPEG (13 imgs)** | **394.2 ms** avg (med `390.4`) | `decode` 113.3 ms · `segResize` 0.4 ms · `seg` 228.7 ms · `reg` 43.7 ms | `80.9 MiB` Wasm heap (`0 B` growth) | `max Δ=0.003451`, `noWaterOk` |
+| **Wasm MT 4T (`rsimd`) — Live JIT 12f** | **66.3 ms** (`15.08 FPS`) | Keyframe `142.7 ms` · Tracked `28.2 ms` | `48.0 MiB` Wasm heap (`≤ 180 MiB` iOS) | `|ΔScore| ≤ 0.02–0.03`, `noWaterOk` |
+
+---
+
+## 2. Quality Gates, Isolation Protocol & Anti-Cheat Rules
+
+| Gate | Requirement |
+| --- | --- |
+| **Isolation First** | Measure each track's standalone delta (`before` vs `after`) on a clean tree. Never bundle two tracks into one measurement or commit. |
+| **Photo Parity (Strict)** | `|score_new - score_ref| ≤ 0.01` across all 13 JPEGs + 8 HEICs (`IMG_7792.HEIC` + 7 fixtures), and `100%` `no_water` agreement. |
+| **Live JIT Parity** | `|ΔScore| ≤ 0.02–0.03` vs full reference and `100%` `no_water` agreement. |
+| **RAM Ceiling (Zero Regression)** | `≤ 83.7 / 80.9 MiB` Wasm JPEG (MT/ST), `≤ 48.0 / 45.1 MiB` Live JIT, `≤ 180 MiB` iOS WebContent, `≤ 113.4 / 178.6 MiB` native server Peak RSS (JPEG / HEIC), and **`0 B` heap growth** across iterations 1 → 10. |
+| **Measurement Protocol** | **3 independent fresh-process runs** per target. Log every adopted **and** rejected track in [phase-4-experiment-log.md](phase-4-experiment-log.md) and update Section 0 above. |
+| **Build Safety (OOM Guard)** | Always cap parallel C++/Wasm builds to `-j2` (never unbounded `-j` on `ncnn` multi-ISA builds). |
+| **Git Discipline** | One focused commit per adopted track (plus `frontend/` submodule commit when Wasm bundles or TS change). Revert code on rejection and commit only the ledger/log entry. |
+
+---
+
+## 3. Locked Round 4 Decisions
+
+| # | Decision | Choice |
+| :---: | --- | --- |
+| **A1** | **Track Scope** | All 9 Round 4 tracks (`P30`–`P38`), each tested **in isolation**. |
+| **A2** | **Execution Order** | Report priority order: `P30 → P32 → P36 → P33 → P31 → P34 → P37 → P35 → P38`. |
+| **A3** | **Acceptance Gates & Docs** | Exact Round 3 gates (`|ΔScore| ≤ 0.01` photo, `0 B` RAM regression, 3-run isolated A/B, per-track commit/revert) tracked in this plan doc + `phase-4-experiment-log.md`. |
