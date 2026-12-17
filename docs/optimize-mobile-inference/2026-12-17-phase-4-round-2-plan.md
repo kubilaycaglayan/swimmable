@@ -18,8 +18,8 @@
 | **P14b** | Server HEIF `max_decoding_threads` sweep (4/6/8) | Native Server | `Adopted (6T)` | `6T = 243.3 ms` (tight variance) vs `4T = 259.9 ms`, `8T = 258.9 ms` (oversubscription spikes), `12T = 288.1 ms` | `0 B` (`188.1 MiB`, `-0.4 MiB`) | bit-exact (`0.298964`) | `c0ef661` |
 | **P14c** | Server `heif_chroma_420` + 6T parallel YUV→RGB | Native Server | `Adopted` | Server HEIC `243.3 → 203.95 ms` (**`-39.4 ms / -16.2%`**, best `197.2 ms`; `decode 162.8 → 122.2 ms`) | `189.3 MiB` (`-16.5 MiB` vs base) | `6-HEIC max Δ=0.003847` | `c26cf41` |
 | **P14d** | Server `SWIMMABLE_HEIF_DECODER=ffmpeg` re-test | Native Server | `Rejected` | Server HEIC `243.5 → 239.8 ms` (`-3.7 ms`) | `+53.1 MiB` (`241.7 MiB > 200 MiB` cap, FAIL) | bit-exact (`0.298964`) | env-only |
-| **P16** | Wasm MT pipelined 32-row tile `decode_jpeg` + worker `AreaSpan` | Wasm MT | `Adopted` | MT JPEG `283.4 → 266.2 ms` (**`-17.2 ms / -6.1%`**, med `263.3 ms`; `decode 87.6→82.8`, `segResize 11.5→0.4 ms`) | **`-2.0 MiB`** (`88.0 → 86.0 MiB`) | `max Δ=0.003337`, `noWaterOk` | pending |
-| **P17a** | Wasm JPEG 64-bit `bit_buf` on `wasm32` | Wasm MT + ST | `Pending` | — | — | — | — |
+| **P16** | Wasm MT pipelined 32-row tile `decode_jpeg` + worker `AreaSpan` | Wasm MT | `Adopted` | MT JPEG `283.4 → 266.2 ms` (**`-17.2 ms / -6.1%`**, med `263.3 ms`; `decode 87.6→82.8`, `segResize 11.5→0.4 ms`) | **`-2.0 MiB`** (`88.0 → 86.0 MiB`) | `max Δ=0.003337`, `noWaterOk` | `d30aa35` |
+| **P17a** | Wasm JPEG 64-bit `bit_buf` on `wasm32` | Wasm MT + ST | `Adopted` | MT decode `82.8 → 81.9 ms` (`-0.9 ms`, total `266.2 ms` / best `263.9 ms`); ST decode `113.3 → 113.1 ms` | `0 B` (`86.0/83.2 MiB`) | bit-exact (`max Δ=0.003337`) | pending |
 | **P17b** | Fixture `RST0–RST7` marker audit | Wasm JPEG | `Pending` | — | — | — | — |
 | **P17c** | Isolated Rust `zune-jpeg` Wasm SIMD128 prototype | Wasm JPEG | `Pending` | — | — | — | — |
 | **P18** | `-fno-exceptions` + explicit `wasm-opt -O3` | Wasm MT + ST | `Pending` | — | — | — | — |
