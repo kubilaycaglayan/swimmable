@@ -13,11 +13,11 @@
 | **P12** | Native Wasm SIMD128 `float2bfloat_sse` + `exp_ps` | Wasm MT + ST | `Adopted` | MT `311.0 → 283.4 ms` (`-27.6 ms / -8.9%`; LiveJIT `104.2 → 82.5 ms` = **12.12 FPS**, `reg -25%`), ST `565.4 → 487.9 ms` (`-77.5 ms / -13.7%`) | `0 B` (`88.0/83.2 MiB`) | `max Δ=0.003337`, `noWaterOk` | `e4c43c6` |
 | **P13** | Wire `MultiHeadAttention_x86` to tiled `sdpa_prefill.h` | Wasm + Server | `Rejected` | Wasm MT `283.4 → 284.1 ms` (`+0.7 ms`), ST `487.9 → 497.6 ms`; Server JPEG `130.3 → 134.5 ms` (`+4.2 ms`), HEIC `269.8 → 272.7 ms` | Wasm MT `+7.0 MiB` (`88.0 → 95.0 MiB`), ST Live `+9.0 MiB` (FAIL) | `max Δ=0.003337` | reverted |
 | **P15a** | Server post-response `malloc_trim` | Native Server | `Adopted` | Removes `3.5–3.7 ms` `server_malloc_trim` from client-visible response path (`HEIC 269.8 → 268.4 ms` back-to-back, `−3.5 ms` single-req) | `0 B` (`125.8 / 205.4 MiB`) | bit-exact (`0.334142 / 0.298964`) | `d6fe4ed` |
-| **P15b** | Server pipelined `decode_jpeg` + streaming `AreaSpan` | Native Server | `Adopted` | Server JPEG `130.3 → 118.95 ms` (`-11.3 ms`, `request_core 114.2 ms`; `seg_tensor 14.8 → 0.40 ms` completely hidden in decode) | `0 B` (`126.09 MiB`, `-0.24 MiB`) | `13-JPEG max Δ=0.002622`, `noWaterOk` | pending |
-| **P14a** | Server zero-copy `heif_image` view | Native Server | `Pending` | — | — | — | — |
+| **P15b** | Server pipelined `decode_jpeg` + streaming `AreaSpan` | Native Server | `Adopted` | Server JPEG `130.3 → 118.95 ms` (`-11.3 ms`, `request_core 114.2 ms`; `seg_tensor 14.8 → 0.40 ms` completely hidden in decode) | `0 B` (`126.09 MiB`, `-0.24 MiB`) | `13-JPEG max Δ=0.002622`, `noWaterOk` | `8255317` |
+| **P14a** | Server zero-copy `heif_image` view | Native Server | `Adopted` | Server HEIC `269.8 → 243.5 ms` (`-26.3 ms / -9.8%`; `decode_image 180.3 → 161.1 ms`) | **`-17.3 MiB`** (`205.8 → 188.6 MiB`) | bit-exact (`0.298964`) | pending |
 | **P14b** | Server HEIF `max_decoding_threads` sweep (4/6/8) | Native Server | `Pending` | — | — | — | — |
 | **P14c** | Server `heif_chroma_420` + AVX2 `libyuv` YUV→RGB | Native Server | `Pending` | — | — | — | — |
-| **P14d** | Server `SWIMMABLE_HEIF_DECODER=ffmpeg` re-test | Native Server | `Pending` | — | — | — | — |
+| **P14d** | Server `SWIMMABLE_HEIF_DECODER=ffmpeg` re-test | Native Server | `Rejected` | Server HEIC `243.5 → 239.8 ms` (`-3.7 ms`) | `+53.1 MiB` (`241.7 MiB > 200 MiB` cap, FAIL) | bit-exact (`0.298964`) | env-only |
 | **P16** | Wasm MT pipelined 32-row tile `decode_jpeg` + worker `AreaSpan` | Wasm MT | `Pending` | — | — | — | — |
 | **P17a** | Wasm JPEG 64-bit `bit_buf` on `wasm32` | Wasm MT + ST | `Pending` | — | — | — | — |
 | **P17b** | Fixture `RST0–RST7` marker audit | Wasm JPEG | `Pending` | — | — | — | — |

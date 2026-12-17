@@ -10,9 +10,9 @@ namespace {
 const float mean[3]={.485f*255.f,.456f*255.f,.406f*255.f};
 const float norm[3]={1.f/(.229f*255.f),1.f/(.224f*255.f),1.f/(.225f*255.f)};
 cv::Mat view(const Image& image) {
-    if(image.width<=0 || image.height<=0 || image.pixels.size()!=size_t(image.width)*image.height*3)
+    if(!image.valid())
         throw std::invalid_argument("invalid RGB image");
-    return cv::Mat(image.height,image.width,CV_8UC3,const_cast<uint8_t*>(image.pixels.data()));
+    return cv::Mat(image.height,image.width,CV_8UC3,const_cast<uint8_t*>(image.data()),size_t(image.stride()));
 }
 ncnn::Mat normalize(const uint8_t* pixels,int width,int height) {
     ncnn::Mat tensor=ncnn::Mat::from_pixels(pixels,ncnn::Mat::PIXEL_RGB,width,height);

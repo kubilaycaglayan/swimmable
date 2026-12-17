@@ -372,7 +372,7 @@ Image decode_jpeg(const std::string& path) {
     return result;
 }
 void encode_jpeg_region(const Image& image,int x,int y,int width,int height,const std::string& path,bool subsample) {
-    if(image.width<=0 || image.height<=0 || image.pixels.size()!=size_t(image.width)*image.height*3)
+    if(!image.valid())
         throw std::invalid_argument("invalid RGB image");
     if(x<0 || y<0 || width<=0 || height<=0 || x+width>image.width || y+height>image.height) throw std::invalid_argument("invalid JPEG region");
     FILE* file=std::fopen(path.c_str(),"wb");
@@ -387,7 +387,7 @@ void encode_jpeg_region(const Image& image,int x,int y,int width,int height,cons
     if(!subsample) for(int c=0;c<3;++c) {encoder.comp_info[c].h_samp_factor=1;encoder.comp_info[c].v_samp_factor=1;}
     jpeg_start_compress(&encoder,TRUE);
     while(encoder.next_scanline<encoder.image_height) {
-        JSAMPROW row=const_cast<uint8_t*>(image.pixels.data()+(size_t(encoder.next_scanline+y)*image.width+x)*3);
+        JSAMPROW row=const_cast<uint8_t*>(image.data()+size_t(encoder.next_scanline+y)*size_t(image.stride())+size_t(x)*3);
         jpeg_write_scanlines(&encoder,&row,1);
     }
     jpeg_finish_compress(&encoder);jpeg_destroy_compress(&encoder);
@@ -399,7 +399,7 @@ void encode_jpeg(const Image& image,const std::string& path,bool subsample) {
 }
 
 std::vector<uint8_t> encode_jpeg_memory(const Image& image) {
-    if(image.width<=0 || image.height<=0 || image.pixels.size()!=size_t(image.width)*image.height*3)
+    if(!image.valid())
         throw std::invalid_argument("invalid RGB image");
     jpeg_compress_struct encoder{};Error error{};
     unsigned char* data=nullptr;unsigned long size=0;
@@ -415,7 +415,7 @@ std::vector<uint8_t> encode_jpeg_memory(const Image& image) {
     for(int c=0;c<3;++c) {encoder.comp_info[c].h_samp_factor=1;encoder.comp_info[c].v_samp_factor=1;}
     jpeg_start_compress(&encoder,TRUE);
     while(encoder.next_scanline<encoder.image_height) {
-        JSAMPROW row=const_cast<uint8_t*>(image.pixels.data()+size_t(encoder.next_scanline)*image.width*3);
+        JSAMPROW row=const_cast<uint8_t*>(image.data()+size_t(encoder.next_scanline)*size_t(image.stride()));
         jpeg_write_scanlines(&encoder,&row,1);
     }
     jpeg_finish_compress(&encoder);jpeg_destroy_compress(&encoder);

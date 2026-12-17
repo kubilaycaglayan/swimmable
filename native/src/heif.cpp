@@ -48,9 +48,10 @@ static Image decode_heif_impl(const std::string& path) {
     if(!source || stride<w*3)throw std::runtime_error("heif_rgb_invalid");
     Image result;
     result.width=w;result.height=h;
-    { SWIM_PROFILE("heif_rgb_allocate"); result.pixels.resize(size_t(w)*h*3); }
-    { SWIM_PROFILE("heif_copy_rgb"); for(int y=0;y<h;++y)std::copy_n(source+size_t(y)*stride,size_t(w)*3,result.pixels.data()+size_t(y)*w*3); }
-    { SWIM_PROFILE("heif_release_decoder"); image.reset();handle.reset();context.reset(); }
+    result.external_data=source;
+    result.external_stride=stride;
+    result.external_owner=std::shared_ptr<void>(image.release(),[](void* p){ heif_image_release(static_cast<heif_image*>(p)); });
+    { SWIM_PROFILE("heif_release_decoder"); handle.reset();context.reset(); }
     return result;
 }
 Image decode_heif(const std::string& path) {
