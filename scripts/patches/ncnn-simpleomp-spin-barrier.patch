@@ -1,5 +1,5 @@
 diff --git a/src/simpleomp.cpp b/src/simpleomp.cpp
-index 413af16..e77bbf6 100644
+index 413af16..d0bebc9 100644
 --- a/src/simpleomp.cpp
 +++ b/src/simpleomp.cpp
 @@ -13,6 +13,9 @@
@@ -134,16 +134,18 @@ index 413af16..e77bbf6 100644
                  tasks[i].finish_lock = 0;
                  tasks[i].finish_condition = 0;
              }
-@@ -477,6 +536,17 @@ static void* kmp_threadfunc(void* args)
+@@ -477,6 +536,19 @@ static void* kmp_threadfunc(void* args)
  
          // update finished
          {
 +#ifdef __EMSCRIPTEN__
 +            if (task->num_threads_to_wait->fetch_sub(1, std::memory_order_seq_cst) == 1)
 +            {
-+                if (task->finish_waiting->load(std::memory_order_seq_cst) != 0)
++                int expected = 0;
++                if (!task->finish_waiting->compare_exchange_strong(expected, 2, std::memory_order_seq_cst))
 +                {
 +                    task->finish_lock->lock();
++                    task->finish_waiting->store(2, std::memory_order_release);
 +                    task->finish_condition->signal();
 +                    task->finish_lock->unlock();
 +                }
@@ -152,7 +154,7 @@ index 413af16..e77bbf6 100644
              task->finish_lock->lock();
              *task->num_threads_to_wait = *task->num_threads_to_wait - 1;
              if (*task->num_threads_to_wait == 0)
-@@ -484,6 +554,7 @@ static void* kmp_threadfunc(void* args)
+@@ -484,6 +556,7 @@ static void* kmp_threadfunc(void* args)
                  task->finish_condition->signal();
              }
              task->finish_lock->unlock();
@@ -160,7 +162,7 @@ index 413af16..e77bbf6 100644
          }
      }
  
-@@ -541,7 +612,12 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
+@@ -541,7 +614,12 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
          return;
      }
  
@@ -173,7 +175,7 @@ index 413af16..e77bbf6 100644
      ncnn::Mutex finish_lock;
      ncnn::ConditionVariable finish_condition;
  
-@@ -555,6 +631,9 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
+@@ -555,6 +633,9 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
          tasks[i].num_threads = num_threads;
          tasks[i].thread_num = i + 1;
          tasks[i].num_threads_to_wait = &num_threads_to_wait;
@@ -183,24 +185,27 @@ index 413af16..e77bbf6 100644
          tasks[i].finish_lock = &finish_lock;
          tasks[i].finish_condition = &finish_condition;
      }
-@@ -572,12 +651,31 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
+@@ -572,12 +653,34 @@ void __kmpc_fork_call(void* /*loc*/, int32_t argc, kmpc_micro fn, ...)
  
      // wait for finished
      {
 +#ifdef __EMSCRIPTEN__
 +        int spin = 0;
-+        while (num_threads_to_wait.load(std::memory_order_acquire) != 0 && spin < 4000)
++        while (finish_waiting.load(std::memory_order_acquire) != 2 && spin < 4000)
 +        {
 +            ++spin;
 +            std::atomic_signal_fence(std::memory_order_relaxed);
 +        }
-+        if (num_threads_to_wait.load(std::memory_order_acquire) != 0)
++        if (finish_waiting.load(std::memory_order_acquire) != 2)
 +        {
 +            finish_lock.lock();
-+            finish_waiting.store(1, std::memory_order_seq_cst);
-+            if (num_threads_to_wait.load(std::memory_order_seq_cst) != 0)
++            int expected = 0;
++            if (finish_waiting.compare_exchange_strong(expected, 1, std::memory_order_seq_cst))
 +            {
-+                finish_condition.wait(finish_lock);
++                while (finish_waiting.load(std::memory_order_acquire) != 2)
++                {
++                    finish_condition.wait(finish_lock);
++                }
 +            }
 +            finish_lock.unlock();
 +        }
