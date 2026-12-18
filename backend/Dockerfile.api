@@ -5,7 +5,7 @@ RUN bun install --frozen-lockfile
 COPY frontend ./
 ARG VITE_APP_BUILD
 ENV VITE_APP_BUILD=$VITE_APP_BUILD
-RUN bunx vite build --config vite.private.ts && cp public/assets/ncnn-worker-* .private-dist/
+RUN bunx vite build --config vite.private.ts && cp private-runtime/ncnn-worker-* .private-dist/
 
 FROM python:3.14-slim
 WORKDIR /app

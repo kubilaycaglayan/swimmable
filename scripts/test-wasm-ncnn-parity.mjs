@@ -10,7 +10,7 @@ const getArg = (flag, fallback) => {
   return idx >= 0 && idx + 1 < args.length ? path.resolve(args[idx + 1]) : fallback;
 };
 const modelDir = getArg("--model-dir", path.join(root, ".private/native-conversion/pinned-002-fp16"));
-const assetsDir = getArg("--assets-dir", path.join(root, "frontend/public/assets"));
+const assetsDir = getArg("--assets-dir", path.join(root, "frontend/private-runtime"));
 const skipMulti = args.includes("--quick");
 const skipHeic = args.includes("--no-heic");
 const allowDrift = args.includes("--allow-drift");

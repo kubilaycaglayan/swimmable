@@ -7,7 +7,7 @@ NCNN_REV="71c7b46a62f3ab6705ac3c8abc2a1aa9030812eb"
 LIBJPEG_TURBO_VER="3.1.0"
 
 BUILD_ROOT="${ROOT_DIR}/.private/wasm-build"
-OUT_DIR="${ROOT_DIR}/frontend/public/assets"
+OUT_DIR="${ROOT_DIR}/frontend/private-runtime"
 mkdir -p "${BUILD_ROOT}" "${OUT_DIR}"
 
 # Prepare pinned ncnn source (reuse .private/native-tools/ncnn if present)
@@ -62,7 +62,7 @@ docker run --rm \
     bash -euo pipefail -c '
 JOBS="${JOBS:-2}"
 BUILD_ROOT="/work/.private/wasm-build"
-OUT_DIR="/work/frontend/public/assets"
+OUT_DIR="/work/frontend/private-runtime"
 JPEG_SRC="${BUILD_ROOT}/libjpeg-turbo-${LIBJPEG_TURBO_VER}"
 
 build_variant() {
