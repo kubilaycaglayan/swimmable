@@ -1,0 +1,22 @@
+# What to carry forward from the earlier iPhone trials
+
+Reviewed December 18. The Codex archive list returned no threads. I reviewed available local Swimmable session transcripts from December 3, 4 and 8, the Git archive tag in both repositories, frontend fixes and the December 11 device report. December 11 evidence below comes from the report, not a recovered testing conversation. Session suffixes identify local transcripts. Earlier agents' interpretations are distinguished from measured outcomes.
+
+| Episode and evidence | What the next trial should do differently |
+|---|---|
+| Dec 3 · 66c8 · frontend 5ec174b | A public entry requested the protected ONNX runtime. Its 401 disrupted public controls. Test the deployed public language switch and navigation with an empty cache and upgraded PWA. Fail on even a denied experiment request or console startup error. A 200 homepage and protected assets alone missed this. |
+| Dec 3 · 66c8 | Four successful uploads led to an incorrect all-clear while the tester had seen errors. Give each action an attempt ID before decoding or initialization. Reconcile started, completed, cancelled, failed and interrupted attempts with server acknowledgements. Do not count only survivors. |
+| Dec 4 · 03f5, ad80 · [investigation](../MOBILE_INFERENCE_MEMORY_PLAN.md) | A completed capture and Ready checkpoint preceded an interrupted session. Another white screen occurred near a successful capture. Preserve page-instance IDs, previous checkpoint, navigation type, visibility, service-worker changes and errors across restarts. Keep observing after rendering and idle. Match Jetsam time, process and reason before attributing a kill. |
+| Dec 4 · ad80, 383b · recording3 | Four tensor disposals and ended tracks coexisted with a second-capture jump from roughly 235 MiB to 1.24 GiB, mostly Page and Other. Record the first two captures continuously. Compare Inspector categories with Wasm and allocator counters. No single counter proves cleanup. |
+| Dec 8 · a5fd · recordings 4 and 5 · frontend a146758 | Camera-only was stable in the short control. Saved input reproduced growth with WebGPU. Forced ORT Wasm also showed growth. The agent revised its GPU-specific explanation. Preserve controls and avoid assigning blame from timing alone. These were ORT runs, distinct from ncnn Wasm. |
+| Dec 11 · [ncnn results](../migration-plan/pwa-ncnn-test-results.md) | The ST JPEG time included about 5.1 s of compilation after switching. One JPEG per runtime cannot establish warm latency. Report first use separately and compare repeated warm work on the same input. Report high-water steps by input size. |
+| Dec 11 · same report | The installed home-to-admin route needed a reload for MT. Verify effective isolation and runtime on that exact navigation as well as direct entry. A fallback is a separate result. The 60-second background trial was left unrun after an ORT failure. Make it explicit before optional limits. |
+| Dec 11 · same report | The 18 camera captures were discrete predictions. Their stable heaps do not establish continuous live stability. Keep three-minute live blocks, repeated idle floors and fresh-mask checks. |
+
+## Preserve evidence without slowing results
+
+Frontend commits 3f3347e and 3ae750b extended traces through rendering and ordered checkpoint completion. Today's [trace helper](../../frontend/src/lib/mobile-diagnostics.ts) persists on log, bounds events at 100 and uploads snapshots plus a final record. Avoid logging every frame into it. For the experiment, serialize immutable batches off the result path, distinguish a finished prediction from confirmed delivery, and preserve ordering through the last idle sample. Test slow and failed delivery, duplicate retry, interruption between render and acknowledgement, and reopening after termination. Verify one logical attempt per action after reconciliation. Keep only bounded metadata across reloads.
+
+## If memory starts rising
+
+Stop the long run and save the timeline first. After cooldown, repeat the shortest reproducer with the same input dimensions and runtime. Compare preview alone, grab and release without inference, saved input without camera, then the combined path. If needed isolate preprocessing and compare normal versus deferred diagnostics. Change one factor per run. Keep these troubleshooting controls outside the ordinary guided sequence. Consult the [ORT archive](../optimize-mobile-inference/archive.md) for historical implementation only.
