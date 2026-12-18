@@ -1,24 +1,20 @@
 # iPhone 13 Pro · Test and collect · 18 December 2026
 
-**First checkpoint — one JPEG.** Stay indoors until the server confirms the first displayed result. Plan for about 40 minutes for the main outing plus optional checks. The release is **5d55c0e**. This guide covers Phase 3. The human and agent review acceptance in Phase 4.
+**First checkpoint — automated reference photos.** Stay indoors while the device runs the complete photo sequence. Plan for about 40 minutes for the main outing plus optional checks. Confirm the revised deployed build with the agent before starting. This guide covers Phase 3. The human and agent review acceptance in Phase 4.
 
 ## Prepare the phone and Mac
 
-1. Unzip the [local private fixture pack](../../.private/2026-12-18-iphone-fixtures.zip) on the development machine. Transfer the four originals privately to Files on the phone, keeping the names and formats. Avoid recompression. Keep this pack and all recordings out of Git.
-2. Record iOS version, UTC, Low Power Mode, charging state, network and how warm the phone feels. Open the installed Swimmable Home Screen app online. Open **Admin** from the footer and sign in. The [admin URL](https://swimmable.blaqc.space/admin) should have no query string. If the link opens Safari, return to the Home Screen app. Check **Experiments** shows **5d55c0e**. If the old panel appears, close and reopen online before proceeding.
+1. Keep the phone online and ready for Safari Inspector. The authorized experiment supplies its own reference fixtures.
+2. Record iOS version, UTC, Low Power Mode, charging state, network and how warm the phone feels. Open the installed Swimmable Home Screen app online. Open **Admin** from the footer and sign in. The [admin URL](https://swimmable.blaqc.space/admin) should have no query string. If the link opens Safari, return to the Home Screen app. Check **Experiments** shows the revised build reported by the agent. If the old panel appears, close and reopen online before proceeding.
 3. Enable Web Inspector in the iPhone’s Safari settings under **Advanced**. On the Mac, use Safari → Settings → Advanced → **Show features for web developers**. Connect and trust the iPhone. In Safari → Develop → your iPhone, select the standalone Swimmable entry. Confirm the page is the installed app. See [WebKit’s setup instructions](https://webkit.org/web-inspector/enabling-web-inspector/).
 4. Open **Timelines**, enable Memory and CPU, and start recording before opening the experiment. Keep the recording going through idle periods. If recordings are split, preserve the end of each idle window. Record UTC at each start and stop.
 5. Tap **Start guided session** → **Copy ID**. Send the ID here from the Mac and ask the agent to monitor it. Keep this chat on the Mac to avoid backgrounding the phone. **View steps** shows the checklist. **Next →** starts the indicated block. The session stays on the same ID across workers.
 
-## First result and reference checks
+## Automated photo tests
 
-| Phone action | Expected display | Agent checks |
-|---|---|---|
-| Tap **Next → Record idle, cold start and warm restart**. Leave the phone alone. | 30 s idle, model startup, receipt, 30 s ready idle and worker restart. Expect MT 2T when isolated. Record any ST fallback. | Check build, standalone flag, isolation, actual filenames and hashes, thread count, model download or cache hit, both worker generations and acknowledgement. |
-| Tap **Next → Reference JPEG** → **Choose photo** → choose the file from Files → **01-reference.jpg**. | A score near 0.581, latency and N/A for FPS. Wait for **Receipt verified** and **Continue**. Stop here and share the displayed score. | Verify a completed JPEG action, 3024 × 4032, matching score, no attachments, contiguous batches and event IDs in PostgreSQL. Confirm with the tester before continuing. |
-| After confirmation tap **Continue**. Allow all repeats and idle timers to finish. | Same selection runs locally through 10. Leave the app visible for 60 s at counts 1, 5 and 10. | Compare equal idle intervals at 5, 15, 30 and 60 s. Separate cold and repeated work. |
-| Tap **Next → Original HEIC** → **Choose photo** → **02-original.HEIC** once. | A new worker, 10 repeats and the same idle windows. If iOS converts the file to JPEG, retry from Files. | Check actual HEIC delivery and browser decode at 640 px short edge. Keep conversions and failures separate. |
-| Follow the five single-photo prompts. Choose 03, 01, 03, 01, then 04. | Results replace the previous score. The final file should show **No water**. | Compare the size changes and check for stale scores, failures and changes to the settled memory floor. |
+Tap **Start automated photo tests**. The phone automatically runs the idle and worker startup checks, ten reference JPEG predictions, ten original HEIC predictions and the alternating JPEG sizes and no-water fixture. It verifies the first prediction receipt automatically and observes 60-second idle windows after results 1, 5 and 10. Keep the app visible and Inspector recording until the summary appears. Use Stop for heat, crashes or an unresponsive interface, and Mark for anomalies. The agent checks receipts, scores, memory and failed blocks. Use View steps to repeat a failed block.
+
+When the photo summary appears, leave the session open and start the camera preview when ready. No file transfer or selection is needed.
 
 ### Reference proposals for review before testing
 
@@ -53,7 +49,7 @@ You can tap **Finish** without running limits. To proceed, reconnect Inspector a
 
 | Block | Phone action | Agent checks |
 |---|---|---|
-| Camera-off replay | Choose 01-reference.jpg for each replay. Run fresh masks, then one fresh with up to two reused masks. | Check the priming result, actual reuse, input size, compute estimate and completed worker round trips per second. |
+| Camera-off replay | Start each replay. The app retrieves the reference JPEG automatically. Run fresh masks, then one fresh with up to two reused masks. | Check the priming result, actual reuse, input size, compute estimate and completed worker round trips per second. |
 | Camera ceiling | Keep the same scene. Run adaptive 10 FPS, adaptive 20 FPS, then fresh 20 FPS. | Compare displayed rate, keyframes, latency, stalls and slowdown. Report a reached cap as capped. |
 
 ## Finish and share

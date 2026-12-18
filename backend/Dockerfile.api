@@ -13,6 +13,7 @@ COPY backend/requirements-api.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY backend /app/backend
 COPY --from=private-build /app/.private-dist /opt/trial
+COPY fixtures/01-reference.jpg fixtures/02-original.HEIC fixtures/03-small.jpg fixtures/04-no-water.jpg /opt/trial/
 ARG VITE_APP_BUILD
 ENV APP_BUILD=$VITE_APP_BUILD
 ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1

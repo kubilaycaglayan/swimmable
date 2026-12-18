@@ -169,9 +169,11 @@ def require_tools(request: Request, csrf: str | None = None):
 def private_file(name: str, request: Request):
     require_tools(request)
     path = Path("/opt/trial") / name
-    if path.parent != Path("/opt/trial") or path.suffix not in (".js", ".wasm", ".css") or not path.is_file():
+    fixture_types = {"01-reference.jpg": "image/jpeg", "02-original.HEIC": "image/heic",
+                     "03-small.jpg": "image/jpeg", "04-no-water.jpg": "image/jpeg"}
+    if path.parent != Path("/opt/trial") or (path.suffix not in (".js", ".wasm", ".css") and name not in fixture_types) or not path.is_file():
         fail("unavailable", 404)
-    return FileResponse(path, headers={"Cache-Control": "private, no-store",
+    return FileResponse(path, media_type=fixture_types.get(name), headers={"Cache-Control": "private, no-store",
                                       "Cross-Origin-Resource-Policy": "same-origin",
                                       "X-Content-Type-Options": "nosniff"})
 
