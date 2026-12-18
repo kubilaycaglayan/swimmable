@@ -370,6 +370,46 @@ async def mobile_inference_diagnostics(request: Request, x_csrf_token: str = Hea
         raise HTTPException(500, detail={"code": "diagnostic_store_failed", "diagnostic_id": str(diagnostic_id)})
 
 
+@app.get("/api/admin/mobile-inference/progress/{session_id}")
+def mobile_inference_progress(session_id: uuid.UUID, request: Request):
+    require_tools(request)
+    with connection() as db:
+        rows = db.execute(
+            """SELECT payload FROM mobile_inference_diagnostics
+               WHERE payload->>'schema' = 'trial-1' AND payload->>'session_id' = %s
+               ORDER BY (payload->>'batch')::int""", (str(session_id),)
+        ).fetchall()
+    if not rows:
+        fail("diagnostic_not_found", 404)
+    outcomes = {}
+    step = event = batch = lost = 0
+    receipt = False
+    for row in rows:
+        payload = row["payload"]
+        batch = max(batch, payload["batch"])
+        lost = max(lost, payload.get("lost", 0))
+        for item in payload["events"]:
+            event = max(event, item["seq"])
+            if item.get("mode") != "guided" and item["name"] != "skipped":
+                continue
+            index = item["step"]
+            if item["name"] == "block_start":
+                step = index
+            elif item["name"] == "block_end":
+                outcome = item["data"]["outcome"]
+                outcomes[index] = outcome
+                step = index + 1 if outcome == "completed" else index
+                if index == 1 and outcome == "completed":
+                    receipt = True
+            elif item["name"] == "skipped":
+                outcomes[index] = "skipped"
+                step = index + 1
+    return JSONResponse({
+        "id": str(session_id), "version": 2, "event": event, "batch": batch,
+        "ack": batch, "lost": lost, "step": step, "outcomes": outcomes, "receipt": receipt,
+    }, headers={"Cache-Control": "private, no-store"})
+
+
 @app.get("/api/admin/mobile-inference/diagnostics/{diagnostic_id}")
 def get_mobile_inference_diagnostic(diagnostic_id: uuid.UUID, request: Request):
     require_tools(request)
