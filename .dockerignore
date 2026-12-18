@@ -8,3 +8,4 @@ plan.md
 **/.output
 **/.git
 **/.env*
+**/.private-dist

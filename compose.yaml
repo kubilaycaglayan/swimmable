@@ -16,6 +16,8 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile.api
+      args:
+        VITE_APP_BUILD: ${APP_BUILD:-local}
     restart: always
     environment:
       DATABASE_URL: postgresql://swimmable@db:5432/swimmable
@@ -24,6 +26,7 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:?set ADMIN_USERNAME}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET}
+      MOBILE_TRIAL: ${MOBILE_TRIAL:-0}
       MOBILE_MODEL_VERSION: ${MOBILE_MODEL_VERSION:-fast-v2.2}
       MOBILE_NCNN_SEG_PARAM: /ncnn-models/segformer_b0_step1_448.ncnn.param
       MOBILE_NCNN_SEG_BIN: /ncnn-models/segformer_b0_step1_448.ncnn.bin
@@ -69,6 +72,8 @@ services:
     build:
       context: .
       dockerfile: frontend/Dockerfile
+      args:
+        VITE_APP_BUILD: ${APP_BUILD:-local}
     restart: always
   proxy:
     image: nginx:1.29.4-alpine

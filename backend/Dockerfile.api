@@ -1,7 +1,19 @@
+FROM oven/bun:1.3.5 AS private-build
+WORKDIR /app
+COPY frontend/package.json frontend/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY frontend ./
+ARG VITE_APP_BUILD
+ENV VITE_APP_BUILD=$VITE_APP_BUILD
+RUN bunx vite build --config vite.private.ts && cp public/assets/ncnn-worker-* .private-dist/
+
 FROM python:3.14-slim
 WORKDIR /app
 COPY backend/requirements-api.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY backend /app/backend
+COPY --from=private-build /app/.private-dist /opt/trial
+ARG VITE_APP_BUILD
+ENV APP_BUILD=$VITE_APP_BUILD
 ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1
 CMD ["uvicorn", "backend.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

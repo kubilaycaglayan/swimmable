@@ -141,6 +141,41 @@ def wave_preview(prediction_id: int):
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400, immutable"})
 
 
+def tools_enabled():
+    return os.environ.get("MOBILE_TRIAL") == "1"
+
+
+def account_response(response: Response, csrf: str):
+    # Non-secret navigation hint only. Every private request checks the HttpOnly session.
+    response.set_cookie("signed_in", "1", secure=True, samesite="strict", max_age=604800, path="/")
+    response.headers["Cache-Control"] = "private, no-store"
+    result = {"csrf": csrf}
+    if tools_enabled():
+        build = os.environ.get("APP_BUILD", "local")
+        result["extension"] = {
+            "title": "Experiments", "choices": ["Start guided session", "Manual tests"],
+            "build": build, "url": f"/api/admin/mobile-inference/files/entry.js?v={build}",
+        }
+    return result
+
+
+def require_tools(request: Request, csrf: str | None = None):
+    session(request, csrf)
+    if not tools_enabled():
+        fail("unavailable", 404)
+
+
+@app.get("/api/admin/mobile-inference/files/{name}")
+def private_file(name: str, request: Request):
+    require_tools(request)
+    path = Path("/opt/trial") / name
+    if path.parent != Path("/opt/trial") or path.suffix not in (".js", ".wasm", ".css") or not path.is_file():
+        fail("unavailable", 404)
+    return FileResponse(path, headers={"Cache-Control": "private, no-store",
+                                      "Cross-Origin-Resource-Policy": "same-origin",
+                                      "X-Content-Type-Options": "nosniff"})
+
+
 @app.post("/api/admin/login")
 async def login(request: Request, response: Response):
     body = await request.json()
@@ -171,16 +206,14 @@ async def login(request: Request, response: Response):
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         db.execute("INSERT INTO sessions(token_hash,csrf_token,expires_at) VALUES (%s,%s,now() + interval '7 days')", (hashlib.sha256(token.encode()).hexdigest(), csrf))
     response.set_cookie("swimmable_session", token, httponly=True, secure=True, samesite="strict", max_age=604800, path="/api/admin")
-    response.set_cookie("swimmable_session", token, httponly=True, secure=True, samesite="strict", max_age=604800, path="/assets")
-    return {"csrf": csrf}
+    return account_response(response, csrf)
 
 
 @app.get("/api/admin/session")
 def check_session(request: Request, response: Response):
     session_row = session(request)
     token = request.cookies.get("swimmable_session", "")
-    response.set_cookie("swimmable_session", token, httponly=True, secure=True, samesite="strict", max_age=604800, path="/assets")
-    return {"csrf": session_row["csrf_token"]}
+    return account_response(response, session_row["csrf_token"])
 
 
 MOBILE_MODELS = {
@@ -215,7 +248,7 @@ def optional_mobile_model_config(env_name: str, default_hash: str):
 
 @app.get("/api/admin/mobile-inference/manifest")
 def mobile_inference_manifest(request: Request, response: Response):
-    session(request)
+    require_tools(request)
     response.headers["Cache-Control"] = "private, no-store"
     models = {}
     for role, (name, env_name, default_hash) in MOBILE_MODELS.items():
@@ -247,7 +280,7 @@ def mobile_inference_manifest(request: Request, response: Response):
 
 @app.get("/api/admin/mobile-inference/models/{model_name}")
 def mobile_inference_model(model_name: str, request: Request):
-    session(request)
+    require_tools(request)
     all_models = list(MOBILE_MODELS.values()) + list(MOBILE_NCNN_MODELS.values())
     config = next((entry for entry in all_models if entry[0] == model_name), None)
     if config is None:
@@ -268,7 +301,7 @@ def mobile_inference_model(model_name: str, request: Request):
 
 @app.post("/api/admin/mobile-inference/diagnostics", status_code=202)
 async def mobile_inference_diagnostics(request: Request, x_csrf_token: str = Header(default="")):
-    session(request, x_csrf_token)
+    require_tools(request, x_csrf_token)
     diagnostic_id = uuid.uuid4()
     diagnostic_dir = None
     try:
@@ -279,6 +312,8 @@ async def mobile_inference_diagnostics(request: Request, x_csrf_token: str = Hea
         payload = json.loads(raw_payload)
         if not isinstance(payload, dict):
             fail("diagnostic_payload_invalid", 400)
+        if payload.get("schema") == "trial-1" and (len(raw_payload.encode()) >= 32768 or len(form.multi_items()) != 1):
+            fail("invalid_batch", 400)
         diagnostic_id = uuid.UUID(str(payload.get("diagnostic_id", diagnostic_id)))
         with connection() as db:
             exists = db.execute("SELECT 1 FROM mobile_inference_diagnostics WHERE id=%s", (diagnostic_id,)).fetchone()
@@ -333,7 +368,7 @@ async def mobile_inference_diagnostics(request: Request, x_csrf_token: str = Hea
 
 @app.get("/api/admin/mobile-inference/diagnostics/{diagnostic_id}")
 def get_mobile_inference_diagnostic(diagnostic_id: uuid.UUID, request: Request):
-    session(request)
+    require_tools(request)
     with connection() as db:
         row = db.execute("SELECT id,created_at,user_agent,payload,artifacts FROM mobile_inference_diagnostics WHERE id=%s", (diagnostic_id,)).fetchone()
     if not row:
@@ -350,6 +385,7 @@ def logout(request: Request, response: Response, x_csrf_token: str = Header(defa
     with connection() as db:
         db.execute("DELETE FROM sessions WHERE token_hash=%s", (digest,))
     response.delete_cookie("swimmable_session", path="/api/admin")
+    response.delete_cookie("signed_in", path="/")
     response.delete_cookie("swimmable_session", path="/assets")
     response.delete_cookie("swimmable_session", path="/")
     return {"status": "ok"}
