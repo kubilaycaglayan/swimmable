@@ -224,7 +224,7 @@ MOBILE_MODELS = {
 MOBILE_NCNN_MODELS = {
     "segmenter_param": ("segformer_b0_step1_448.ncnn.param", "MOBILE_NCNN_SEG_PARAM", "423a2b93c992409ef231374cfd58a048bebbec9e8e236fedfca03832d5ae414c"),
     "segmenter_bin": ("segformer_b0_step1_448.ncnn.bin", "MOBILE_NCNN_SEG_BIN", "0a00a08b8888f889947a1707fa1ebeaf520132a850b8ebc7a448f764683ca54e"),
-    "regressor_param": ("regressor_fast_v2.2.ncnn.param", "MOBILE_NCNN_REG_PARAM", "2d40619c5a04c58b2be24b843a0f722823f1c5fd8eea2c2d06e388848fbf723c"),
+    "regressor_param": ("regressor_fast_v2.2.ncnn.param", "MOBILE_NCNN_REG_PARAM", "aecabdebe5e266ce9cacd3afc3f503b641cf13ed35789529cfd0545d9a0f0656"),
     "regressor_bin": ("regressor_fast_v2.2.ncnn.bin", "MOBILE_NCNN_REG_BIN", "61fad07b19d648acfc8278c2b9d02ad68ebb5b6ab9f7313ae1d1fa768d659a8b"),
 }
 
