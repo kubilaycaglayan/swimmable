@@ -149,7 +149,7 @@ def account_response(response: Response, csrf: str):
     # Non-secret navigation hint only. Every private request checks the HttpOnly session.
     response.set_cookie("signed_in", "1", secure=True, samesite="strict", max_age=604800, path="/")
     response.headers["Cache-Control"] = "private, no-store"
-    result = {"csrf": csrf}
+    result = {"csrf": csrf, "storage": {"prefix": "swimmable-mobile-", "database": "swimmable-mobile-models"}}
     if tools_enabled():
         build = os.environ.get("APP_BUILD", "local")
         result["extension"] = {
@@ -319,11 +319,13 @@ async def mobile_inference_diagnostics(request: Request, x_csrf_token: str = Hea
             exists = db.execute("SELECT 1 FROM mobile_inference_diagnostics WHERE id=%s", (diagnostic_id,)).fetchone()
         if exists:
             fail("diagnostic_id_conflict", 409)
-        diagnostic_dir = STORE / "mobile-inference-diagnostics" / str(diagnostic_id)
-        if diagnostic_dir.exists():
-            fail("diagnostic_id_conflict", 409)
-        diagnostic_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(diagnostic_dir, 0o700)
+        if any(isinstance(item, UploadFile) for _, item in form.multi_items()):
+            directory = STORE / "mobile-inference-diagnostics" / str(diagnostic_id)
+            try:
+                directory.mkdir(mode=0o700, parents=True)
+            except FileExistsError:
+                fail("diagnostic_id_conflict", 409)
+            diagnostic_dir = directory
         artifacts = {}
         total = 0
         for key, item in form.multi_items():
