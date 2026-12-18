@@ -18,3 +18,13 @@ The first phone run established diagnostic delivery and MT 2T operation. The tes
 - Retain the original acceptance criteria and compare the revised build independently from the initial phone run. Phase 4 remains open until the automated reference suite and human-dependent checks have sufficient evidence.
 
 Build preparation on a new deployment host: extract the private pack using `unzip -n .private/2026-12-18-iphone-fixtures.zip -d fixtures`. The four files are ignored by Git and copied only into the API image.
+
+## Implementation and deployment results
+
+Production build **999c223**, frontend commit **64595ad**, deployed December 18. Existing public frontend remains deployed. A rollback API image was rebuilt from 5d55c0e and tagged swimmable-api:before-auto-photos.
+
+- TypeScript, targeted ESLint, 22 existing frontend tests, public and private builds passed.
+- Staging session 409f426c-3e04-44bd-ac7f-d4a969d6282c used accelerated timers (5×), including an interrupted and restarted setup. Ten reference JPEG predictions and both later reference predictions scored 0.581695. Both small JPEG predictions scored 0.4765901. The no-water control matched. Chromium returned InvalidStateError for the original HEIC decode. All six other photo blocks completed and the camera preview action became available. The session recorded 114 consecutive events across 48 batches, zero reported losses, and no artifacts. Timing measurements in this staging run are unsuitable for phone comparisons.
+- Earlier accelerated checks triggered proxy throttling during rapid automated transitions. Added a brief preparation interval and bounded automatic retries for 429 responses. The final staging run completed all supported photo blocks.
+- Staging verified exact fixture bytes, no-store caching, anonymous denial, logout denial, and disabled-switch denial for all four files. Login remained available with the switch disabled. The staged frontend image had none of the fixture files.
+- Production health and public admin returned 200. Authenticated session advertised 999c223 and served the new control. All four fixture hashes matched the manifest, with anonymous 401 responses. The actual iPhone HEIC path and revised production phone diagnostics remain to be tested.
