@@ -13,7 +13,9 @@ COPY backend/requirements-api.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY backend /app/backend
 COPY --from=private-build /app/.private-dist /opt/trial
-COPY fixtures/01-reference.jpg fixtures/02-original.HEIC fixtures/03-small.jpg fixtures/04-no-water.jpg /opt/trial/
+COPY fixtures/01-reference.jpg fixtures/02-original.HEIC fixtures/03-small.jpg fixtures/04-no-water.jpg \
+     fixtures/05-heic-020.HEIC fixtures/06-heic-030.HEIC fixtures/07-heic-040.HEIC fixtures/08-heic-050.HEIC \
+     fixtures/09-heic-070.HEIC fixtures/10-heic-090.HEIC fixtures/11-heic-100.HEIC /opt/trial/
 ARG VITE_APP_BUILD
 ENV APP_BUILD=$VITE_APP_BUILD
 ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1

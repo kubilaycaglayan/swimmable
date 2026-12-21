@@ -169,8 +169,14 @@ def require_tools(request: Request, csrf: str | None = None):
 def private_file(name: str, request: Request):
     require_tools(request)
     path = Path("/opt/trial") / name
-    fixture_types = {"01-reference.jpg": "image/jpeg", "02-original.HEIC": "image/heic",
-                     "03-small.jpg": "image/jpeg", "04-no-water.jpg": "image/jpeg"}
+    fixture_types = {
+        "01-reference.jpg": "image/jpeg", "02-original.HEIC": "image/heic",
+        "03-small.jpg": "image/jpeg", "04-no-water.jpg": "image/jpeg",
+        "05-heic-020.HEIC": "image/heic", "06-heic-030.HEIC": "image/heic",
+        "07-heic-040.HEIC": "image/heic", "08-heic-050.HEIC": "image/heic",
+        "09-heic-070.HEIC": "image/heic", "10-heic-090.HEIC": "image/heic",
+        "11-heic-100.HEIC": "image/heic",
+    }
     if path.parent != Path("/opt/trial") or (path.suffix not in (".js", ".wasm", ".css") and name not in fixture_types) or not path.is_file():
         fail("unavailable", 404)
     return FileResponse(path, media_type=fixture_types.get(name), headers={"Cache-Control": "private, no-store",
@@ -399,7 +405,7 @@ def mobile_inference_progress(session_id: uuid.UUID, request: Request):
                 outcome = item["data"]["outcome"]
                 outcomes[index] = outcome
                 step = index + 1 if outcome == "completed" else index
-                if index == 1 and outcome == "completed":
+                if index in (1, 37) and outcome == "completed":
                     receipt = True
             elif item["name"] == "skipped":
                 outcomes[index] = "skipped"
