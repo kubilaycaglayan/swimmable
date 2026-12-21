@@ -8,12 +8,13 @@
 
 ---
 
-## Decision · Hold Phase 5 for next week's multi-HEIC test
+## Decision · Phase 4 CLOSED (PASS · 21 December 2026)
 
-**Verdict: Conditional Hold — next step scheduled for next week before Phase 5.** Performance and Wasm memory are strong—the iPhone 13 Pro beat every MT latency forecast by 38–53% with flat Wasm heaps—and the MT `Error: unwind` crash was fixed live in `7611cab`.
-
-- **Accepted by owner:** Sustained 2 FPS counts of `344` and `341` (`1.91` / `1.89 FPS`) are accepted as-is (not a blocker).
-- **Next step (next week, before Phase 5):** Test Safari's HEIC decode path across **multiple HEIC photos** (not just the single `02-original.HEIC` fixture; additional HEIC samples are available locally) to measure real HEIC score drift vs desktop reference, and confirm one clean 3-minute live run on `7611cab`.
+**Verdict: PASS — Adopt 1024 px HEIC stills, close Phase 4, and proceed to Phase 5.**
+- **21 Dec follow-up completed ([2026-12-21-multi-heic-evaluation.md](2026-12-21-multi-heic-evaluation.md)):**
+  - Confirmed one clean uninterrupted 3-minute 2 FPS Live run on `7611cab`/`fb04f38` (`348` results / `1.93 FPS`, 0 crashes, 0 memory pressure events, flat `46.56 MiB` Wasm heap, Safari settled `251.4 MiB`).
+  - Tested 8 Display P3 HEICs at 640 px (`fb04f38`) and 1024 px (`d8186ed`); 1024 px improved MAE `0.0224 → 0.0203`, max `|Δ|` `0.0617 → 0.0467`, brought `02-original.HEIC` to `+0.0176` (PASS), kept ρ `0.9762` and flat `46.56 MiB` Wasm heap with no latency penalty (`346.7 ms` median e2e).
+- **Accepted by owner:** Sustained 2 FPS counts of `344`, `341`, and `348` (`1.89–1.93 FPS`) and 1024 px HEIC accuracy are accepted. Ready for **Phase 5** (cleanup, redeploy, and short phone acceptance check).
 
 ---
 

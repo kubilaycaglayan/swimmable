@@ -40,3 +40,26 @@
 - **Throughput:** `348` displayed predictions in `180.0 s` (**`1.93 FPS`**), `100%` fresh masks, `0` skipped frames, worst 5 s = `9`, max gap = `620.9 ms`.
 - **Stability over time:** First 30 s = `58` results (`195.4 ms` mean worker) → Last 30 s = `58` results (`223.6 ms` mean worker). Overall e2e latency: p50 `237.0 ms`, p95 `264.4 ms`.
 - **Resources:** Wasm heap flat at **`46.56 MiB`**; Safari Inspector Live peak **`445.8 MiB`**, settled to **`251.4 MiB`** post-run; CPU mean `84.1%` / peak `175.5%`; **0 crashes**, **0 memory pressure events**.
+
+---
+
+## 4. Follow-Up Run · 1024 px HEIC Cap (`d8186ed`, Steps 38–45)
+
+**Session ID:** `e1425e29-c13c-4d8d-a079-9ae54453d57e` (17:31:16–17:33:49 UTC, build **`d8186ed`**, frontend `07f2ff6`, MT 2T, `finish` confirmed).
+**Recording:** `swimmable.blaqc.space-recording-38-45-2.json` (98.8 s Memory / 110.0 s CPU, 0 discontinuities, 2 `memoryPressureEvents`, 0 crashes/reloads).
+
+| Step | Fixture | Safari 640px (`Δ`) | Safari 1024px (`Δ`) | Dims | Decode / Worker (ms) | Wasm Heap | Pass |
+|---|---|---|---|---|---|---|---|
+| 38 | `heic` (×2) | `0.596225` (`+0.0241`) | `0.589762` (`+0.0176`) | `1024×1365` | `153.0 / 261.5` (`95.5 / 169.5`) | `46.56 MiB` | **PASS** |
+| 39 | `heic_02` | `0.313312` (`-0.0095`) | `0.306449` (`-0.0164`) | `1024×1365` | `103.3 / 137.0` | `46.56 MiB` | **PASS** |
+| 40 | `heic_03` | `0.353227` (`+0.0535`) | `0.337005` (`+0.0373`) | `1024×1365` | `100.6 / 153.4` | `46.56 MiB` | Borderline |
+| 41 | `heic_04` | `0.359546` (`-0.0025`) | `0.379076` (`+0.0170`) | `1024×1365` | `91.6 / 267.9` | `46.56 MiB` | **PASS** |
+| 42 | `heic_05` | `0.492511` (`+0.0250`) | `0.454432` (`-0.0131`) | `1024×1365` | `101.8 / 166.1` | `46.56 MiB` | **PASS** |
+| 43 | `heic_06` | `0.674941` (`-0.0015`) | `0.670139` (`-0.0063`) | `1024×1365` | `102.9 / 138.4` | `46.56 MiB` | **PASS** |
+| 44 | `heic_07` | `0.832502` (`+0.0617`) | `0.817506` (`+0.0467`) | `1365×1024` | `106.3 / 200.2` | `46.56 MiB` | Borderline |
+| 45 | `heic_08` | `0.908985` (`+0.0017`) | `0.899060` (`-0.0082`) | `1024×1365` | `115.1 / 273.2` | `46.56 MiB` | **PASS** |
+
+- **640 px → 1024 px impact:** MAE improved `0.0224 → 0.0203`, Max `|Δ|` improved `0.0617 → 0.0467` (−24%), `02-original.HEIC` now passes `±0.020` (`+0.0176`), Spearman ρ stays `0.9762`, Step 38 repeat exact (`0.5897622`), Wasm heap stays flat at **`46.56 MiB`**, and Safari peak memory was **`385.1 MiB`** (end `314.9 MiB`, CPU mean `46.6%`). Median latencies (n=9): decode `102.9 ms` (vs `97.7 ms`), worker `169.5 ms` (vs `247.4 ms`), e2e `346.7 ms` (vs `427.5 ms`).
+- **Final Phase 4 Decision (Approved 21 Dec 2026):** **PASS** — adopt **1024 px** short-edge cap for HEIC/browser stills (keeping Capture at 640 px), close **Phase 4**, and proceed to **Phase 5** (cleanup, redeploy, and short phone acceptance check).
+
+
