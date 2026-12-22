@@ -1,0 +1,10 @@
+feee42e074110682f8ff84582886c9c7bfc7ea035b413596c8419f00458853cd  /opt/trial/entry.js
+b3c0625fe3cb04513982a84815837fa17f3603045a67f83d12141f800549b43c  /opt/trial/ncnn-worker-d1VvWrCr.js
+b83ca88353f6d89aade45ed9dccff3b8a879ee1ec55058ea3596b8fec146c108  /opt/trial/ncnn-worker-mt-rsimd.js
+4d65cd65deee0698c6ce9d9700fee97655ff41ac1943ca6d29a7c8c18f390e10  /opt/trial/ncnn-worker-mt-rsimd.wasm
+1c7a9ab0bd5898ea9d73b9795ecdb1e64d504655f2cc9a45ca348dc67c42c5f0  /opt/trial/ncnn-worker-mt.js
+ff78e5f22db1d87e40d964b3bd1beb924791d607472876fec62d3dde7b2d2652  /opt/trial/ncnn-worker-mt.wasm
+3272b002f816d3ddf54b9df7ef8f6de1cb276032c71b6442404edd83960b3e17  /opt/trial/ncnn-worker-st-rsimd.js
+762f2634f3217fc102aa22781e68ad2ae0ba15a4b1b8a36d7ec36ad8d6cf45ba  /opt/trial/ncnn-worker-st-rsimd.wasm
+4893f68e3a731ba052474e5694e77ae7f53633cc3b23bbb25f0682e9fffffc06  /opt/trial/ncnn-worker-st.js
+d828ad8aa0f3c6e638a73f9fcfa029246e5f0d1bbdb6d24f86b38d93b77daaeb  /opt/trial/ncnn-worker-st.wasm
