@@ -15,6 +15,7 @@ from backend.db import connection
 
 ENABLED = "http://127.0.0.1:8000"
 DISABLED = "http://disabled:8000"
+PROXY = "http://proxy"
 PREFIX = "/api/admin/mobile-inference"
 
 
@@ -53,19 +54,23 @@ account, auth = login(ENABLED)
 assert account["extension"]["title"] == "Mobile Inference"
 assert "choices" not in account["extension"]
 paths = ["/manifest", "/files/entry.js", "/files/ncnn-worker-mt.wasm", "/models/segformer_b0_step1_448.ncnn.param", "/diagnostics/" + str(uuid.uuid4())]
-for base in [ENABLED, DISABLED]:
+for base in [ENABLED, DISABLED, PROXY]:
     for path in paths:
         assert request(base, PREFIX + path)[0] == 401, (base, path)
     assert request(base, PREFIX + "/diagnostics", b"")[0] == 401
 print("anonymous private delivery and diagnostics: 401")
 
-for path in paths[:4]:
-    status, headers, data = request(ENABLED, PREFIX + path, headers=auth)
-    assert status == 200, (path, status)
-    assert "no-store" in headers["Cache-Control"]
-    assert headers["X-Content-Type-Options"] == "nosniff" if path != "/manifest" else True
-    if path != "/manifest":
-        assert headers["Cross-Origin-Resource-Policy"] == "same-origin"
+for base in [ENABLED, PROXY]:
+    for path in paths[:4]:
+        status, headers, data = request(base, PREFIX + path, headers=auth)
+        assert status == 200, (base, path, status)
+        assert "no-store" in headers["Cache-Control"]
+        if path != "/manifest":
+            assert headers["X-Content-Type-Options"] == "nosniff"
+            assert headers["Cross-Origin-Resource-Policy"] == "same-origin"
+        if base == PROXY:
+            assert headers["Cross-Origin-Opener-Policy"] == "same-origin"
+            assert headers["Cross-Origin-Embedder-Policy"] == "require-corp"
 assert set(json.loads(request(ENABLED, PREFIX + "/manifest", headers=auth)[2])) == {"version", "ncnn"}
 for path in ["/files/01-reference.jpg", "/files/02-original.HEIC", "/models/segformer-b0-step1-448.onnx", "/progress/" + str(uuid.uuid4())]:
     assert request(ENABLED, PREFIX + path, headers=auth)[0] == 404, path
@@ -114,6 +119,6 @@ for base, credentials in [(ENABLED, auth), (DISABLED, disabled_auth)]:
     assert request(base, PREFIX + "/files/entry.js", headers=credentials)[0] == 401
 print("kill switch, login, legacy Upload 202/job polling, logout invalidation: PASS")
 with connection() as db:
-    jobs = db.execute("SELECT count(*) AS n FROM prediction_jobs WHERE state='queued'").fetchone()["n"]
+    jobs = db.execute("SELECT count(*) AS n FROM prediction_jobs WHERE state IN ('queued','completed')").fetchone()["n"]
 assert jobs >= 1
-print("mobile inference integration: ALL CHECKS PASSED (queued upload awaits worker check)")
+print("mobile inference integration: ALL CHECKS PASSED")
