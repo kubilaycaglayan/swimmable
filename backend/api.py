@@ -43,7 +43,7 @@ def session(request: Request, csrf: str | None = None):
     token = request.cookies.get("swimmable_session", "")
     digest = hashlib.sha256(token.encode()).hexdigest()
     with connection() as db:
-        row = db.execute("SELECT csrf_token FROM sessions WHERE token_hash=%s AND expires_at > now()", (digest,)).fetchone()
+        row = db.execute("SELECT csrf_token,expires_at FROM sessions WHERE token_hash=%s AND expires_at > now()", (digest,)).fetchone()
     if not row:
         fail("unauthorized", 401)
     if csrf is not None and not hmac.compare_digest(row["csrf_token"], csrf):
@@ -145,11 +145,11 @@ def tools_enabled():
     return os.environ.get("MOBILE_TRIAL") == "1"
 
 
-def account_response(response: Response, csrf: str):
+def account_response(response: Response, csrf: str, expires_at: datetime):
     # Non-secret navigation hint only. Every private request checks the HttpOnly session.
     response.set_cookie("signed_in", "1", secure=True, samesite="strict", max_age=604800, path="/")
     response.headers["Cache-Control"] = "private, no-store"
-    result = {"csrf": csrf, "storage": {"prefix": "swimmable-mobile-", "database": "swimmable-mobile-models"}}
+    result = {"csrf": csrf, "expiresAt": iso(expires_at), "storage": {"prefix": "swimmable-mobile-", "database": "swimmable-mobile-models"}}
     if tools_enabled():
         build = os.environ.get("APP_BUILD", "local")
         result["extension"] = {
@@ -204,16 +204,16 @@ async def login(request: Request, response: Response):
         fail("invalid_credentials", 401)
     with connection() as db:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        db.execute("INSERT INTO sessions(token_hash,csrf_token,expires_at) VALUES (%s,%s,now() + interval '7 days')", (hashlib.sha256(token.encode()).hexdigest(), csrf))
+        row = db.execute("INSERT INTO sessions(token_hash,csrf_token,expires_at) VALUES (%s,%s,now() + interval '7 days') RETURNING expires_at", (hashlib.sha256(token.encode()).hexdigest(), csrf)).fetchone()
     response.set_cookie("swimmable_session", token, httponly=True, secure=True, samesite="strict", max_age=604800, path="/api/admin")
-    return account_response(response, csrf)
+    return account_response(response, csrf, row["expires_at"])
 
 
 @app.get("/api/admin/session")
 def check_session(request: Request, response: Response):
     session_row = session(request)
     token = request.cookies.get("swimmable_session", "")
-    return account_response(response, session_row["csrf_token"])
+    return account_response(response, session_row["csrf_token"], session_row["expires_at"])
 
 
 MOBILE_NCNN_MODELS = {

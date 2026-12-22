@@ -6,6 +6,7 @@
 Never run this against production: it creates test sessions, evidence and upload jobs.
 """
 import json
+from datetime import datetime, timezone
 import os
 import uuid
 import urllib.error
@@ -34,6 +35,8 @@ def login(base):
     status, headers, raw = request(base, "/api/admin/login", body, {"Content-Type": "application/json"})
     assert status == 200, status
     value = json.loads(raw)
+    expires = datetime.fromisoformat(value["expiresAt"])
+    assert 0 < (expires - datetime.now(timezone.utc)).total_seconds() <= 604800
     cookie = next(item.split(";", 1)[0] for item in headers.get_all("Set-Cookie") if item.startswith("swimmable_session="))
     assert "HttpOnly" in next(item for item in headers.get_all("Set-Cookie") if item.startswith("swimmable_session="))
     return value, {"Cookie": cookie, "X-CSRF-Token": value["csrf"]}
