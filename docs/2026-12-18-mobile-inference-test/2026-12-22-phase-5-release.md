@@ -2,6 +2,8 @@
 
 **Phase 5 OPEN — deployed with user authorization on 22 December 2026; production smoke checks passed; iPhone acceptance is pending.** The Phase 4 decision and evaluation records remain unchanged. This note implements [the approved Phase 5 plan](2026-12-21-phase-5-plan.md).
 
+**Follow-up deployed as `a708e86`:** authenticated model preloading now reuses a shared worker across pads/routes, with a 15-second background grace. See [the preload implementation and verification](2026-12-22-admin-preload.md); the `d029357` record below remains the original cleanup deployment.
+
 ## Implemented behavior
 
 | Area | Result |
