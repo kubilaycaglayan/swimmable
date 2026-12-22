@@ -6,7 +6,6 @@ import ipaddress
 import logging
 import os
 import secrets
-import shutil
 import uuid
 import json
 from dataclasses import asdict
@@ -17,6 +16,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from PIL import Image, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 from psycopg.types.json import Jsonb
@@ -153,7 +153,7 @@ def account_response(response: Response, csrf: str):
     if tools_enabled():
         build = os.environ.get("APP_BUILD", "local")
         result["extension"] = {
-            "title": "Experiments", "choices": ["Start guided session", "Manual tests"],
+            "title": "Mobile Inference",
             "build": build, "url": f"/api/admin/mobile-inference/files/entry.js?v={build}",
         }
     return result
@@ -169,17 +169,9 @@ def require_tools(request: Request, csrf: str | None = None):
 def private_file(name: str, request: Request):
     require_tools(request)
     path = Path("/opt/trial") / name
-    fixture_types = {
-        "01-reference.jpg": "image/jpeg", "02-original.HEIC": "image/heic",
-        "03-small.jpg": "image/jpeg", "04-no-water.jpg": "image/jpeg",
-        "05-heic-020.HEIC": "image/heic", "06-heic-030.HEIC": "image/heic",
-        "07-heic-040.HEIC": "image/heic", "08-heic-050.HEIC": "image/heic",
-        "09-heic-070.HEIC": "image/heic", "10-heic-090.HEIC": "image/heic",
-        "11-heic-100.HEIC": "image/heic",
-    }
-    if path.parent != Path("/opt/trial") or (path.suffix not in (".js", ".wasm", ".css") and name not in fixture_types) or not path.is_file():
+    if path.parent != Path("/opt/trial") or path.suffix not in (".js", ".wasm", ".css") or not path.is_file():
         fail("unavailable", 404)
-    return FileResponse(path, media_type=fixture_types.get(name), headers={"Cache-Control": "private, no-store",
+    return FileResponse(path, headers={"Cache-Control": "private, no-store",
                                       "Cross-Origin-Resource-Policy": "same-origin",
                                       "X-Content-Type-Options": "nosniff"})
 
@@ -224,11 +216,6 @@ def check_session(request: Request, response: Response):
     return account_response(response, session_row["csrf_token"])
 
 
-MOBILE_MODELS = {
-    "segmenter": ("segformer-b0-step1-448.onnx", "MOBILE_SEGMENTER", "96410800203e3f19b7dab26980ea6413f6f9369bb868e23bfa7f14eca6681fda"),
-    "regressor": ("regressor-fast-v2.2.onnx", "MOBILE_REGRESSOR", "a1a8f65500d88debe2980c900ccc55b2b8b6d46f6492d3b3ddf2a6b7ad3eb8e4"),
-}
-
 MOBILE_NCNN_MODELS = {
     "segmenter_param": ("segformer_b0_step1_448.ncnn.param", "MOBILE_NCNN_SEG_PARAM", "423a2b93c992409ef231374cfd58a048bebbec9e8e236fedfca03832d5ae414c"),
     "segmenter_bin": ("segformer_b0_step1_448.ncnn.bin", "MOBILE_NCNN_SEG_BIN", "0a00a08b8888f889947a1707fa1ebeaf520132a850b8ebc7a448f764683ca54e"),
@@ -244,33 +231,10 @@ def mobile_model_config(env_name: str, default_hash: str):
     return path, os.environ.get(f"{env_name}_SHA256", default_hash)
 
 
-def optional_mobile_model_config(env_name: str, default_hash: str):
-    raw = os.environ.get(env_name, "")
-    if not raw:
-        return None
-    path = Path(raw)
-    if not path.is_file():
-        return None
-    return path, os.environ.get(f"{env_name}_SHA256", default_hash)
-
-
 @app.get("/api/admin/mobile-inference/manifest")
 def mobile_inference_manifest(request: Request, response: Response):
     require_tools(request)
     response.headers["Cache-Control"] = "private, no-store"
-    models = {}
-    for role, (name, env_name, default_hash) in MOBILE_MODELS.items():
-        found = optional_mobile_model_config(env_name, default_hash)
-        if found is None:
-            models = {}
-            break
-        path, digest = found
-        models[role] = {
-            "url": f"/api/admin/mobile-inference/models/{name}",
-            "sha256": digest,
-            "bytes": path.stat().st_size,
-            "checkpoint": os.environ.get(f"{env_name}_CHECKPOINT", path.stem),
-        }
     ncnn_models = {}
     for role, (name, env_name, default_hash) in MOBILE_NCNN_MODELS.items():
         path, digest = mobile_model_config(env_name, default_hash)
@@ -281,15 +245,13 @@ def mobile_inference_manifest(request: Request, response: Response):
             "checkpoint": path.name.replace(".ncnn.param", "").replace(".ncnn.bin", ""),
         }
     payload = {"version": os.environ.get("MOBILE_MODEL_VERSION", "fast-v2.2"), "ncnn": ncnn_models}
-    if models:
-        payload["models"] = models
     return payload
 
 
 @app.get("/api/admin/mobile-inference/models/{model_name}")
 def mobile_inference_model(model_name: str, request: Request):
     require_tools(request)
-    all_models = list(MOBILE_MODELS.values()) + list(MOBILE_NCNN_MODELS.values())
+    all_models = list(MOBILE_NCNN_MODELS.values())
     config = next((entry for entry in all_models if entry[0] == model_name), None)
     if config is None:
         fail("model_not_found", 404)
@@ -311,109 +273,42 @@ def mobile_inference_model(model_name: str, request: Request):
 async def mobile_inference_diagnostics(request: Request, x_csrf_token: str = Header(default="")):
     require_tools(request, x_csrf_token)
     diagnostic_id = uuid.uuid4()
-    diagnostic_dir = None
     try:
-        form = await request.form(max_files=8, max_fields=4, max_part_size=12 * 1024 * 1024)
-        raw_payload = form.get("payload", "{}")
-        if not isinstance(raw_payload, str) or len(raw_payload) > 256_000:
-            fail("diagnostic_payload_too_large", 413)
-        payload = json.loads(raw_payload)
-        if not isinstance(payload, dict):
-            fail("diagnostic_payload_invalid", 400)
-        if payload.get("schema") == "trial-1" and (len(raw_payload.encode()) >= 32768 or len(form.multi_items()) != 1):
-            fail("invalid_batch", 400)
-        diagnostic_id = uuid.UUID(str(payload.get("diagnostic_id", diagnostic_id)))
-        with connection() as db:
-            exists = db.execute("SELECT 1 FROM mobile_inference_diagnostics WHERE id=%s", (diagnostic_id,)).fetchone()
-        if exists:
-            fail("diagnostic_id_conflict", 409)
-        if any(isinstance(item, UploadFile) for _, item in form.multi_items()):
-            directory = STORE / "mobile-inference-diagnostics" / str(diagnostic_id)
-            try:
-                directory.mkdir(mode=0o700, parents=True)
-            except FileExistsError:
-                fail("diagnostic_id_conflict", 409)
-            diagnostic_dir = directory
-        artifacts = {}
-        total = 0
-        for key, item in form.multi_items():
-            if key == "payload" or not isinstance(item, UploadFile):
-                continue
-            safe_name = {
-                "frame": "frame.jpg", "model_input": "model-input.jpg", "water_mask": "water-mask-448.png",
-                "selector_mask": "selector-mask-224.png", "selected_region": "selected-source-region.jpg",
-            }.get(key)
-            if safe_name is None:
-                continue
-            data = await item.read(12 * 1024 * 1024 + 1)
-            total += len(data)
-            if len(data) > 12 * 1024 * 1024 or total > 24 * 1024 * 1024:
-                fail("diagnostic_artifact_too_large", 413)
-            target = diagnostic_dir / safe_name
-            target.write_bytes(data)
-            os.chmod(target, 0o600)
-            artifacts[key] = {"path": str(target), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-        await form.close()
+        async with request.form(max_files=0, max_fields=1, max_part_size=32768) as form:
+            raw_payload = form.get("payload")
+            if len(form.multi_items()) != 1 or not isinstance(raw_payload, str):
+                fail("diagnostic_payload_invalid", 400)
+            if len(raw_payload.encode()) >= 32768:
+                fail("diagnostic_payload_too_large", 413)
+            payload = json.loads(raw_payload)
+            if not isinstance(payload, dict) or payload.get("schema") != "mobile-1":
+                fail("diagnostic_payload_invalid", 400)
+            diagnostic_id = uuid.UUID(str(payload.get("diagnostic_id", diagnostic_id)))
+            events = payload.get("events")
+            allowed = {"runtime", "fallback", "error", "still", "live", "interrupted"}
+            if not isinstance(events, list) or not events or len(events) > 100 or any(
+                not isinstance(event, dict) or event.get("name") not in allowed for event in events
+            ):
+                fail("diagnostic_payload_invalid", 400)
         user_agent = request.headers.get("user-agent", "")[:512]
         with connection() as db:
-            db.execute(
-                "INSERT INTO mobile_inference_diagnostics(id,user_agent,payload,artifacts) VALUES (%s,%s,%s,%s)",
-                (diagnostic_id, user_agent, Jsonb(payload), Jsonb(artifacts)),
-            )
-        logger.info("mobile_inference_diagnostic id=%s state=%s stages=%s artifacts=%s", diagnostic_id,
-                    str(payload.get("state", "unknown"))[:64], len(payload.get("events", [])) if isinstance(payload.get("events"), list) else 0,
-                    ",".join(sorted(artifacts)))
-        return JSONResponse({"diagnostic_id": str(diagnostic_id), "stored_artifacts": sorted(artifacts)}, status_code=202,
+            inserted = db.execute(
+                """INSERT INTO mobile_inference_diagnostics(id,user_agent,payload,artifacts)
+                   VALUES (%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING RETURNING id""",
+                (diagnostic_id, user_agent, Jsonb(payload), Jsonb({})),
+            ).fetchone()
+        if not inserted:
+            fail("diagnostic_id_conflict", 409)
+        logger.info("mobile_inference_diagnostic id=%s summaries=%s", diagnostic_id, len(events))
+        return JSONResponse({"diagnostic_id": str(diagnostic_id)}, status_code=202,
                             headers={"Cache-Control": "private, no-store"})
-    except HTTPException:
-        if diagnostic_dir is not None and diagnostic_dir.exists():
-            shutil.rmtree(diagnostic_dir, ignore_errors=True)
+    except (ValueError, TypeError):
+        fail("diagnostic_payload_invalid", 400)
+    except StarletteHTTPException:
         raise
     except Exception as error:
-        if diagnostic_dir is not None and diagnostic_dir.exists():
-            shutil.rmtree(diagnostic_dir, ignore_errors=True)
         logger.exception("mobile_inference_diagnostic_store_failed id=%s error_type=%s", diagnostic_id, type(error).__name__)
         raise HTTPException(500, detail={"code": "diagnostic_store_failed", "diagnostic_id": str(diagnostic_id)})
-
-
-@app.get("/api/admin/mobile-inference/progress/{session_id}")
-def mobile_inference_progress(session_id: uuid.UUID, request: Request):
-    require_tools(request)
-    with connection() as db:
-        rows = db.execute(
-            """SELECT payload FROM mobile_inference_diagnostics
-               WHERE payload->>'schema' = 'trial-1' AND payload->>'session_id' = %s
-               ORDER BY (payload->>'batch')::int""", (str(session_id),)
-        ).fetchall()
-    if not rows:
-        fail("diagnostic_not_found", 404)
-    outcomes = {}
-    step = event = batch = lost = 0
-    receipt = False
-    for row in rows:
-        payload = row["payload"]
-        batch = max(batch, payload["batch"])
-        lost = max(lost, payload.get("lost", 0))
-        for item in payload["events"]:
-            event = max(event, item["seq"])
-            if item.get("mode") != "guided" and item["name"] != "skipped":
-                continue
-            index = item["step"]
-            if item["name"] == "block_start":
-                step = index
-            elif item["name"] == "block_end":
-                outcome = item["data"]["outcome"]
-                outcomes[index] = outcome
-                step = index + 1 if outcome == "completed" else index
-                if index in (1, 37) and outcome == "completed":
-                    receipt = True
-            elif item["name"] == "skipped":
-                outcomes[index] = "skipped"
-                step = index + 1
-    return JSONResponse({
-        "id": str(session_id), "version": 2, "event": event, "batch": batch,
-        "ack": batch, "lost": lost, "step": step, "outcomes": outcomes, "receipt": receipt,
-    }, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/admin/mobile-inference/diagnostics/{diagnostic_id}")
